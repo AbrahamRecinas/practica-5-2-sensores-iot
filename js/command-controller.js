@@ -2,6 +2,11 @@
  * Máquina de estados determinista y controlador de seguridad para sensores IoT.
  * Cero dependencias de DOM o APIs de navegador. Usa adaptadores inyectados.
  * Estados: DESARMADO, LOCAL, ARMADO, ENVIANDO, ERROR.
+ *
+ * Comportamiento del botón de habilitación mantenida (hombre muerto):
+ * - En Modo LOCAL: requiere sensores iniciados/válidos, calibración y postura neutral -> entra en LOCAL.
+ * - En Modo REMOTO: requiere además API AWS, WSS, sesión y catálogo real -> entra en ARMADO.
+ * - Al soltar el botón o ante fallo/pérdida de señal: desarma a DESARMADO y emite 12 · DETENER.
  */
 
 export const CONTROLLER_STATES = Object.freeze({
@@ -21,7 +26,7 @@ const STOP_CODE = 12;
 
 const DEFAULT_CONFIG = Object.freeze({
   stabilityMs: 250,
-  sampleStaleMs: 600,
+  sampleStaleMs: 1500,
   shakePulseMs: 500,
 });
 
@@ -40,7 +45,9 @@ export function createCommandController(options = {}) {
   let controlMode = CONTROL_MODES.LOCAL;
   let running = false;
   let deadmanHeld = false;
+  let isCalibrated = false;
   let isNeutral = false;
+  let neutralDeviationDeg = null;
   let requireNeutralRearm = false;
   let orientationSuspended = false;
 
@@ -52,7 +59,6 @@ export function createCommandController(options = {}) {
   };
 
   let userRole = "LOCAL";
-  // Map<codigo_fisico, { id_comando, codigo_fisico, nombre, activo, permitido_invitado, capacidad_activa, base_activa }>
   let catalogMap = new Map();
 
   let pendingCandidate = null; // { physicalCode, label, sinceMs }
@@ -87,20 +93,40 @@ export function createCommandController(options = {}) {
 
   function getMissingArmRequirements() {
     const missing = [];
-    if (!running) missing.push("Sensores iniciados");
-    if (!channels.sensorsValid) missing.push("Sensores válidos");
-    if (!channels.apiOnline) missing.push("API AWS");
-    if (!channels.wsOnline) missing.push("WSS");
-    if (!channels.authenticated) missing.push("Sesión");
-    if (!isCatalogReady()) missing.push("Catálogo");
-    if (!isNeutral) missing.push("Postura neutral");
-    if (requireNeutralRearm) missing.push("Retorno a neutral");
-    if (state === CONTROLLER_STATES.ERROR) missing.push("Sin error activo");
+    if (!running) missing.push("Activa los sensores primero");
+    if (running && !channels.sensorsValid) {
+      missing.push("Sensores sin lecturas válidas (abre en HTTPS o usa simulador)");
+    }
+    if (running && channels.sensorsValid && !isCalibrated) {
+      missing.push("Presiona Calibrar en postura cómoda");
+    }
+    if (running && channels.sensorsValid && isCalibrated && (!isNeutral || requireNeutralRearm)) {
+      const devStr = Number.isFinite(neutralDeviationDeg)
+        ? ` (desvío ${neutralDeviationDeg.toFixed(1)}°)`
+        : "";
+      missing.push(`Regresa el teléfono a zona neutral para armar${devStr}`);
+    }
+    if (controlMode === CONTROL_MODES.REMOTO) {
+      if (!channels.apiOnline || !channels.wsOnline || !channels.authenticated || !isCatalogReady()) {
+        missing.push("Conecta WSS/Sesión o activa Modo LOCAL");
+      }
+      if (state === CONTROLLER_STATES.ERROR) {
+        missing.push("Error de canal activo (reconecta WSS o pasa a Modo LOCAL)");
+      }
+    }
     return missing;
   }
 
+  function getArmDiagnostic() {
+    const missing = getMissingArmRequirements();
+    if (missing.length > 0) return missing[0];
+    return controlMode === CONTROL_MODES.LOCAL
+      ? "Listo en neutral · mantén presionado para probar en Modo LOCAL"
+      : "Listo en neutral · mantén presionado para armar y operar en AWS";
+  }
+
   function canArm() {
-    return controlMode === CONTROL_MODES.REMOTO && getMissingArmRequirements().length === 0;
+    return getMissingArmRequirements().length === 0;
   }
 
   function isChannelAvailableForEmergencyStop() {
@@ -198,7 +224,6 @@ export function createCommandController(options = {}) {
       return { dispatched: true, mode: CONTROL_MODES.LOCAL, command: lastRequestedCommand };
     }
 
-    // Modo REMOTO: envío real vía adaptador inyectado con control de epoch
     if (!isChannelAvailableForEmergencyStop() && isEmergency) {
       emitEvent("stop_skipped_no_channel", {
         physicalCode: STOP_CODE,
@@ -288,8 +313,7 @@ export function createCommandController(options = {}) {
           source: "REST",
           message: err?.message || "Error al enviar comando REST",
           nowMs: Date.now(),
-          skipRemoteStop: true, // Si acaba de fallar REST en envío, no generar tormenta si fue fallo de red
-          allowStopIfEmergencyChannel: err?.status && err.status >= 400 && err.status < 500,
+          skipRemoteStop: true,
         });
       }
     );
@@ -305,6 +329,7 @@ export function createCommandController(options = {}) {
     attemptRemoteStop = true,
   } = {}) {
     const wasArmedOrActive =
+      state === CONTROLLER_STATES.LOCAL ||
       state === CONTROLLER_STATES.ARMADO ||
       state === CONTROLLER_STATES.ENVIANDO ||
       deadmanHeld ||
@@ -363,7 +388,6 @@ export function createCommandController(options = {}) {
     pendingCandidate = null;
 
     if (controlMode === CONTROL_MODES.REMOTO) {
-      // Al terminar el pulso de 500 ms, emitir 12 · DETENER, desarmar y exigir retorno a neutral antes de rearmar
       epoch += 1;
       pendingDispatchCount = 0;
       const hadChannel = isChannelAvailableForEmergencyStop();
@@ -393,6 +417,9 @@ export function createCommandController(options = {}) {
       return true;
     }
 
+    // En modo LOCAL: emitir 12 · DETENER local y exigir retorno a neutral antes de rearmar
+    deadmanHeld = false;
+    state = CONTROLLER_STATES.DESARMADO;
     dispatch(STOP_CODE, {
       force: true,
       isEmergency: true,
@@ -410,7 +437,7 @@ export function createCommandController(options = {}) {
   }
 
   // ====================================================================
-  // API pública requerida: iniciar, detener, actualizar + seguridad
+  // API pública: iniciar, detener, actualizar + seguridad
   // ====================================================================
 
   function iniciar({ nowMs = Date.now() } = {}) {
@@ -419,12 +446,10 @@ export function createCommandController(options = {}) {
     pendingCandidate = null;
     activeShakePulse = null;
     orientationSuspended = false;
+    deadmanHeld = false;
     lastError = null;
-    if (controlMode === CONTROL_MODES.LOCAL) {
-      state = CONTROLLER_STATES.LOCAL;
-    } else {
-      state = CONTROLLER_STATES.DESARMADO;
-    }
+    // Inicia siempre DESARMADO: requiere mantener presionado el botón para pasar a LOCAL o ARMADO
+    state = CONTROLLER_STATES.DESARMADO;
     emitEvent("controller_started", { controlMode, state, timestampMs: nowMs });
     notifyState();
     return getState();
@@ -439,6 +464,9 @@ export function createCommandController(options = {}) {
     if (stopSensors) {
       running = false;
       channels.sensorsValid = false;
+      isCalibrated = false;
+      isNeutral = false;
+      neutralDeviationDeg = null;
     }
     pendingCandidate = null;
     activeShakePulse = null;
@@ -448,8 +476,9 @@ export function createCommandController(options = {}) {
       pendingDispatchCount = 0;
       deadmanHeld = false;
       orientationSuspended = false;
+      lastError = null;
+      state = CONTROLLER_STATES.DESARMADO;
       if (controlMode === CONTROL_MODES.REMOTO) {
-        state = CONTROLLER_STATES.DESARMADO;
         if (isChannelAvailableForEmergencyStop()) {
           dispatch(STOP_CODE, {
             force: true,
@@ -466,7 +495,6 @@ export function createCommandController(options = {}) {
           });
         }
       } else {
-        state = running ? CONTROLLER_STATES.LOCAL : CONTROLLER_STATES.DESARMADO;
         dispatch(STOP_CODE, {
           force: true,
           isEmergency: true,
@@ -493,7 +521,6 @@ export function createCommandController(options = {}) {
     const nextMode = mode === CONTROL_MODES.REMOTO ? CONTROL_MODES.REMOTO : CONTROL_MODES.LOCAL;
     if (nextMode === controlMode) return getState();
 
-    // Cambio de modo siempre desarma e intenta 12 · DETENER por seguridad
     disarmSafely({
       reason: "MODE_CHANGED",
       message: `Cambio de modo a ${nextMode}`,
@@ -504,11 +531,8 @@ export function createCommandController(options = {}) {
 
     controlMode = nextMode;
     lastDispatchedCode = null;
-    if (controlMode === CONTROL_MODES.LOCAL && running) {
-      state = CONTROLLER_STATES.LOCAL;
-    } else {
-      state = CONTROLLER_STATES.DESARMADO;
-    }
+    lastError = null;
+    state = CONTROLLER_STATES.DESARMADO;
     emitEvent("mode_changed", { controlMode, state, timestampMs: nowMs });
     notifyState();
     return getState();
@@ -517,7 +541,12 @@ export function createCommandController(options = {}) {
   function setDeadmanHeld(held, { nowMs = Date.now() } = {}) {
     const nextHeld = Boolean(held);
     if (!nextHeld) {
-      if (deadmanHeld || state === CONTROLLER_STATES.ARMADO || state === CONTROLLER_STATES.ENVIANDO) {
+      if (
+        deadmanHeld ||
+        state === CONTROLLER_STATES.LOCAL ||
+        state === CONTROLLER_STATES.ARMADO ||
+        state === CONTROLLER_STATES.ENVIANDO
+      ) {
         disarmSafely({
           reason: "DEADMAN_RELEASED",
           message: "Habilitación mantenida liberada",
@@ -529,32 +558,27 @@ export function createCommandController(options = {}) {
         deadmanHeld = false;
         notifyState();
       }
-      return { armed: false, state };
-    }
-
-    if (controlMode !== CONTROL_MODES.REMOTO) {
-      emitEvent("arm_blocked", {
-        missing: ["Modo REMOTO"],
-        timestampMs: nowMs,
-      });
-      return { armed: false, missing: ["Modo REMOTO"] };
+      return { armed: false, state, missing: [] };
     }
 
     const missing = getMissingArmRequirements();
     if (missing.length > 0) {
       deadmanHeld = false;
-      emitEvent("arm_blocked", { missing, timestampMs: nowMs });
+      emitEvent("arm_blocked", { missing, diagnostic: missing[0], timestampMs: nowMs });
       notifyState();
-      return { armed: false, missing };
+      return { armed: false, state, missing };
     }
 
     deadmanHeld = true;
-    state = CONTROLLER_STATES.ARMADO;
+    state =
+      controlMode === CONTROL_MODES.LOCAL
+        ? CONTROLLER_STATES.LOCAL
+        : CONTROLLER_STATES.ARMADO;
     lastDispatchedCode = null;
     pendingCandidate = null;
-    emitEvent("armed", { timestampMs: nowMs });
+    emitEvent("armed", { controlMode, state, timestampMs: nowMs });
     notifyState();
-    return { armed: true, missing: [] };
+    return { armed: true, state, missing: [] };
   }
 
   function setChannels(patch = {}, { nowMs = Date.now() } = {}) {
@@ -566,16 +590,19 @@ export function createCommandController(options = {}) {
       sensorsValid: patch.sensorsValid !== undefined ? Boolean(patch.sensorsValid) : channels.sensorsValid,
     };
 
-    const lostCritical =
+    const lostSensors = prev.sensorsValid && !channels.sensorsValid;
+    const lostRemoteNetwork =
       (prev.apiOnline && !channels.apiOnline) ||
       (prev.wsOnline && !channels.wsOnline) ||
-      (prev.authenticated && !channels.authenticated) ||
-      (prev.sensorsValid && !channels.sensorsValid);
+      (prev.authenticated && !channels.authenticated);
 
-    if (lostCritical && (state === CONTROLLER_STATES.ARMADO || state === CONTROLLER_STATES.ENVIANDO)) {
+    if (
+      (lostSensors && (state === CONTROLLER_STATES.LOCAL || state === CONTROLLER_STATES.ARMADO || state === CONTROLLER_STATES.ENVIANDO)) ||
+      (lostRemoteNetwork && controlMode === CONTROL_MODES.REMOTO && (state === CONTROLLER_STATES.ARMADO || state === CONTROLLER_STATES.ENVIANDO))
+    ) {
       disarmSafely({
         reason: "CHANNEL_LOST",
-        message: "Se perdió un canal obligatorio (API/WSS/Sesión/Sensores)",
+        message: lostSensors ? "Señal de sensores perdida" : "Se perdió un canal obligatorio (API/WSS/Sesión)",
         nextState: CONTROLLER_STATES.DESARMADO,
         nowMs,
         attemptRemoteStop: true,
@@ -625,6 +652,7 @@ export function createCommandController(options = {}) {
 
   function onVisibilityHidden({ nowMs = Date.now() } = {}) {
     if (
+      state === CONTROLLER_STATES.LOCAL ||
       state === CONTROLLER_STATES.ARMADO ||
       state === CONTROLLER_STATES.ENVIANDO ||
       deadmanHeld ||
@@ -649,6 +677,12 @@ export function createCommandController(options = {}) {
     if (source === "API") channels.apiOnline = false;
     if (source === "WSS") channels.wsOnline = false;
 
+    // En Modo LOCAL, los fallos de WSS/API nunca bloquean la operación local
+    if (controlMode === CONTROL_MODES.LOCAL) {
+      notifyState();
+      return;
+    }
+
     const wasOperational =
       state === CONTROLLER_STATES.ARMADO ||
       state === CONTROLLER_STATES.ENVIANDO ||
@@ -672,9 +706,7 @@ export function createCommandController(options = {}) {
   function clearError({ nowMs = Date.now() } = {}) {
     if (state === CONTROLLER_STATES.ERROR) {
       lastError = null;
-      state = controlMode === CONTROL_MODES.LOCAL && running
-        ? CONTROLLER_STATES.LOCAL
-        : CONTROLLER_STATES.DESARMADO;
+      state = CONTROLLER_STATES.DESARMADO;
       emitEvent("error_cleared", { state, timestampMs: nowMs });
       notifyState();
     }
@@ -689,11 +721,13 @@ export function createCommandController(options = {}) {
       running &&
       lastSampleAtMs !== null &&
       (nowMs - lastSampleAtMs) > config.sampleStaleMs &&
-      (state === CONTROLLER_STATES.ARMADO || state === CONTROLLER_STATES.ENVIANDO)
+      (state === CONTROLLER_STATES.LOCAL ||
+        state === CONTROLLER_STATES.ARMADO ||
+        state === CONTROLLER_STATES.ENVIANDO)
     ) {
       disarmSafely({
         reason: "SAMPLE_TIMEOUT",
-        message: "Muestras de sensor atrasadas o sin señal",
+        message: "Muestras de sensor pausadas o sin señal",
         nextState: CONTROLLER_STATES.DESARMADO,
         nowMs,
         attemptRemoteStop: true,
@@ -708,6 +742,7 @@ export function createCommandController(options = {}) {
     orientationResult = null,
     shakeResult = null,
     sensorsValid = undefined,
+    isCalibrated: calibratedFlag = undefined,
     stale = false,
     nowMs = Date.now(),
   } = {}) {
@@ -720,6 +755,23 @@ export function createCommandController(options = {}) {
     }
 
     const cand = orientationResult?.candidate ?? null;
+    if (calibratedFlag !== undefined) {
+      isCalibrated = Boolean(calibratedFlag);
+    } else if (cand) {
+      isCalibrated = cand.reason !== "NOT_CALIBRATED";
+    }
+
+    const filtered = orientationResult?.telemetry?.filtered ?? null;
+    if (filtered && Number.isFinite(filtered.beta) && Number.isFinite(filtered.gamma) && Number.isFinite(filtered.alpha)) {
+      neutralDeviationDeg = Math.max(
+        Math.abs(filtered.beta),
+        Math.abs(filtered.gamma),
+        Math.abs(filtered.alpha)
+      );
+    } else {
+      neutralDeviationDeg = null;
+    }
+
     const isStale = Boolean(stale || cand?.reason === "SAMPLE_STALE" || cand?.isValid === false);
 
     if (!isStale && cand?.isValid) {
@@ -730,24 +782,24 @@ export function createCommandController(options = {}) {
 
     if (isStale) {
       pendingCandidate = null;
-      if (state === CONTROLLER_STATES.ARMADO || state === CONTROLLER_STATES.ENVIANDO) {
+      if (
+        state === CONTROLLER_STATES.LOCAL ||
+        state === CONTROLLER_STATES.ARMADO ||
+        state === CONTROLLER_STATES.ENVIANDO
+      ) {
         disarmSafely({
           reason: "SAMPLE_INVALID_OR_STALE",
-          message: "Muestra de sensor inválida o atrasada",
+          message: "Muestra de sensor inválida o pausada",
           nextState: CONTROLLER_STATES.DESARMADO,
           nowMs,
           attemptRemoteStop: true,
         });
         return getState();
       }
-      if (state === CONTROLLER_STATES.LOCAL && lastDispatchedCode !== null && lastDispatchedCode !== STOP_CODE) {
-        dispatch(STOP_CODE, { isEmergency: true, reason: "SAMPLE_INVALID_OR_STALE", nowMs, localOnly: true });
-      }
       notifyState();
       return getState();
     }
 
-    // Si estaba suspendida la orientación tras una sacudida, exigir retorno a neutral para reactivar
     if (orientationSuspended && activeShakePulse === null && isNeutral) {
       orientationSuspended = false;
       requireNeutralRearm = false;
@@ -759,9 +811,9 @@ export function createCommandController(options = {}) {
 
     const canExecuteMovement =
       running &&
+      deadmanHeld &&
       (state === CONTROLLER_STATES.LOCAL ||
         (controlMode === CONTROL_MODES.REMOTO &&
-          deadmanHeld &&
           (state === CONTROLLER_STATES.ARMADO || state === CONTROLLER_STATES.ENVIANDO)));
 
     if (!canExecuteMovement) {
@@ -792,7 +844,6 @@ export function createCommandController(options = {}) {
       return getState();
     }
 
-    // Si hay un pulso de sacudida activo o suspensión hasta volver a neutral, ignorar inclinación/rotación
     if (activeShakePulse !== null || orientationSuspended) {
       pendingCandidate = null;
       notifyState();
@@ -852,9 +903,6 @@ export function createCommandController(options = {}) {
     }
 
     if (controlMode === CONTROL_MODES.LOCAL) {
-      if (!running) {
-        state = CONTROLLER_STATES.LOCAL;
-      }
       return dispatch(code, {
         force: true,
         reason: "TACTILE_LOCAL",
@@ -863,14 +911,14 @@ export function createCommandController(options = {}) {
       });
     }
 
-    if (state !== CONTROLLER_STATES.ARMADO && state !== CONTROLLER_STATES.ENVIANDO) {
+    if (!channels.apiOnline || !channels.wsOnline || !channels.authenticated || !isCatalogReady() || state === CONTROLLER_STATES.ERROR) {
       emitEvent("command_blocked", {
         physicalCode: code,
-        reason: "NOT_ARMED",
-        message: "Mantén presionada la habilitación mantenida (en neutral) para enviar comandos reales.",
+        reason: "REMOTE_CHANNEL_NOT_READY",
+        message: "Conecta sesión AWS + WSS para enviar mecanismos táctiles en Modo REMOTO.",
         timestampMs: nowMs,
       });
-      return { dispatched: false, reason: "NOT_ARMED" };
+      return { dispatched: false, reason: "REMOTE_CHANNEL_NOT_READY" };
     }
 
     return dispatch(code, {
@@ -881,19 +929,23 @@ export function createCommandController(options = {}) {
   }
 
   function getState() {
+    const missing = getMissingArmRequirements();
     return {
       state,
       controlMode,
       running,
       deadmanHeld,
+      isCalibrated,
       isNeutral,
+      neutralDeviationDeg,
       requireNeutralRearm,
       orientationSuspended,
       channels: { ...channels },
       userRole,
       catalogReady: isCatalogReady(),
-      canArm: canArm(),
-      missingArmRequirements: getMissingArmRequirements(),
+      canArm: missing.length === 0,
+      missingArmRequirements: missing,
+      armDiagnostic: getArmDiagnostic(),
       activeShakePulse: activeShakePulse ? { ...activeShakePulse } : null,
       pendingCandidate: pendingCandidate ? { ...pendingCandidate } : null,
       lastDispatchedCode,

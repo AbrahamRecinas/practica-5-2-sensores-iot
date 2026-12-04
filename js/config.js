@@ -53,7 +53,8 @@ export const APP_CONFIG = Object.freeze({
   // Temporizadores y reglas del controlador determinista
   controllerDefaults: Object.freeze({
     stabilityMs: 250,
-    sampleStaleMs: 600,
+    sampleStaleMs: 1500,
+    desktopDetectMs: 1500,
     shakePulseMs: 500,
   }),
 

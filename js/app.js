@@ -71,6 +71,16 @@ export function createControlCommandAdapter({
   };
 }
 
+function vibrateFeedback(pattern) {
+  if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+    try {
+      navigator.vibrate(pattern);
+    } catch {
+      // noop
+    }
+  }
+}
+
 function initApp() {
   const ui = createUi();
   ui.renderMappingTable();
@@ -81,13 +91,14 @@ function initApp() {
   let catalogSource = "Catálogo base";
   let lastHttpAccepted = null;
 
-  // Estado de sensores reales y simulador local
   let calibration = null;
+  let autoCalibrated = false;
   let orientationState = createInitialOrientationState();
   let shakeState = createInitialShakeState();
   let latestOrientationSample = null;
   let latestLinearAccel = { x: 0, y: 0, z: 0 };
   let latestAccelSource = "unavailable";
+  let latestAccelSourceLabel = "No fiable";
   let latestGravityReliable = false;
   let latestOrientationResult = null;
   let latestShakeResult = null;
@@ -117,8 +128,8 @@ function initApp() {
     maxReconnectAttempts: APP_CONFIG.wsReconnectMaxAttempts,
     reconnectBaseMs: APP_CONFIG.wsReconnectBaseMs,
     reconnectMaxMs: APP_CONFIG.wsReconnectMaxMs,
-    onStatusChange: ({ status, connected, detail }) => {
-      ui.updateWsBadge(status, detail);
+    onStatusChange: ({ status, connected, detail, diagnostics }) => {
+      ui.updateWsBadge(status, detail, diagnostics);
       controller.setChannels({ wsOnline: connected });
     },
     onMessageEvent: (evt) => {
@@ -144,18 +155,18 @@ function initApp() {
       const corrLabel = corr.correlated ? ` [correlacionado por ${corr.matchBy}]` : "";
       const hwLabel = evt.hardwareConfirmed
         ? "Confirmación física hardware"
-        : "Evento servidor AWS (no confirma hardware)";
+        : "Evento AWS (no confirma ESP8266)";
       const codeStr = evt.codigoFisico !== null ? ` · Cód. ${evt.codigoFisico}` : "";
 
       ui.updateStages({
-        wssText: `${evt.eventType}${codeStr} · ${hwLabel}${corrLabel}`,
+        wssText: `${evt.eventType}${codeStr} (${hwLabel})`,
       });
       ui.appendLog("info", `WSS ${evt.eventType}${codeStr} (${evt.nombre}) · ${hwLabel}${corrLabel}`);
     },
-    onUnexpectedClose: ({ code }) => {
+    onUnexpectedClose: ({ code, diagnostic }) => {
       controller.onChannelFailure({
         source: "WSS",
-        message: `WebSocket cerrado inesperadamente (${code})`,
+        message: diagnostic || `WebSocket cerrado (${code})`,
       });
     },
     onLog: (level, msg) => ui.appendLog(level, msg),
@@ -171,15 +182,15 @@ function initApp() {
         idHistorial: response?.id_historial ?? null,
         acceptedAtMs,
       };
-      const histLabel = lastHttpAccepted.idHistorial ? ` · hist #${lastHttpAccepted.idHistorial}` : "";
+      const histLabel = lastHttpAccepted.idHistorial ? ` #${lastHttpAccepted.idHistorial}` : "";
       ui.updateStages({
-        httpText: `200 OK · ${lastHttpAccepted.codigoFisico} · ${nombre}${histLabel}`,
+        httpText: `200 OK · ${lastHttpAccepted.codigoFisico}${histLabel}`,
       });
       ui.appendLog("success", `HTTP OK: ${lastHttpAccepted.codigoFisico} · ${nombre}${histLabel}`);
     },
     onHttpError: (err, { physicalCode, nombre }) => {
       ui.updateStages({
-        httpText: `Error HTTP ${err?.status || "red"} · ${physicalCode} · ${err?.message || "Fallo"}`,
+        httpText: `Error ${err?.status || "red"} · ${physicalCode}`,
       });
       ui.appendLog("error", `Error REST (${physicalCode} · ${nombre}): ${err?.message || "Fallo"}`);
     },
@@ -196,33 +207,38 @@ function initApp() {
       switch (evt.type) {
         case "command_requested":
           ui.updateStages({
-            requestedText: `${evt.physicalCode} · ${evt.nombre} (${evt.mode})`,
+            requestedText: `${evt.physicalCode} · ${evt.nombre}`,
           });
           if (evt.mode === CONTROL_MODES.LOCAL) {
             ui.updateStages({
-              httpText: "Modo LOCAL (sin transmisión HTTP)",
+              httpText: "Modo LOCAL (sin envío)",
             });
+            ui.appendLog("success", `[LOCAL] Comando: ${evt.physicalCode} · ${evt.nombre}`);
           }
           break;
         case "arm_blocked":
-          ui.appendLog("warn", `Armado bloqueado. Falta: ${(evt.missing || []).join(", ")}.`);
+          vibrateFeedback([20, 40, 20]);
+          ui.appendLog("warn", `No armó: ${evt.diagnostic || (evt.missing || []).join(", ")}.`);
           break;
         case "armed":
-          ui.appendLog("success", "Controlador ARMADO (habilitación mantenida activa).");
+          vibrateFeedback(25);
+          ui.appendLog("success", `Habilitación activa (${evt.state} · ${evt.controlMode}).`);
           break;
         case "disarmed":
           ui.appendLog("warn", `Desarmado (${evt.reason}): ${evt.message || ""}`);
           break;
         case "stop_skipped_no_channel":
-          ui.appendLog("warn", "Desarme local completado; sin canal API/sesión para enviar 12 · DETENER remoto.");
+          ui.appendLog("warn", "Desarme local completado; sin canal API/sesión para 12 · DETENER remoto.");
           break;
         case "shake_pulse_completed":
-          ui.appendLog("info", `Pulso de sacudida (${evt.physicalCode}) finalizado → 12 · DETENER automático. Regresa a neutral para rearmar.`);
+          vibrateFeedback([20, 40, 20]);
+          ui.appendLog("info", `Pulso sacudida (${evt.physicalCode}) completado → 12 · DETENER. Vuelve a neutral para rearmar.`);
           break;
         case "neutral_restored":
           ui.appendLog("info", "Postura neutral restablecida.");
           break;
         case "command_blocked":
+          vibrateFeedback([20, 40, 20]);
           ui.appendLog("warn", evt.message || `Comando ${evt.physicalCode} bloqueado (${evt.reason}).`);
           break;
         case "late_response_ignored":
@@ -244,6 +260,7 @@ function initApp() {
     linearAccel = null,
     gravityReliable = false,
     accelSource = latestAccelSource,
+    accelSourceLabel = latestAccelSourceLabel,
     screenAngle = 0,
     timestampMs = performance.now(),
     stale = false,
@@ -252,8 +269,11 @@ function initApp() {
       latestOrientationSample = { ...orientation, screenAngle, timestampMs, stale };
       if (!calibration) {
         calibration = createNeutralCalibration(latestOrientationSample, orientationConfig);
-        ui.updateCalibrationSummary(calibration);
-        ui.appendLog("info", "Calibración neutral inicial capturada automáticamente.");
+        autoCalibrated = Boolean(calibration);
+        ui.updateCalibrationSummary(calibration, autoCalibrated);
+        if (calibration) {
+          ui.appendLog("info", "Calibración automática inicial capturada; pulsa Calibrar para reajustar.");
+        }
       }
 
       latestOrientationResult = evaluateOrientation(
@@ -268,6 +288,7 @@ function initApp() {
     if (linearAccel !== null || !gravityReliable) {
       latestLinearAccel = linearAccel || { x: 0, y: 0, z: 0 };
       latestAccelSource = accelSource;
+      latestAccelSourceLabel = accelSourceLabel;
       latestGravityReliable = gravityReliable;
 
       latestShakeResult = evaluateShake(
@@ -288,10 +309,10 @@ function initApp() {
     const shakeCand = latestShakeResult?.detected ? latestShakeResult.candidate : null;
     if (shakeCand) {
       ui.updateStages({
-        gestureText: `SACUDIDA ${shakeCand.direction} → ${shakeCand.physicalCode} · ${shakeCand.label}`,
+        gestureText: `SACUDIDA ${shakeCand.direction} (${shakeCand.physicalCode})`,
       });
     } else if (cand) {
-      const reasonTag = cand.conflict ? " (CONFLICTO)" : cand.isNeutral ? " (Neutral)" : "";
+      const reasonTag = cand.conflict ? " [Conflicto]" : cand.isNeutral ? " [Neutral]" : "";
       ui.updateStages({
         gestureText: `${cand.physicalCode} · ${cand.label}${reasonTag}`,
       });
@@ -301,6 +322,7 @@ function initApp() {
       orientationResult: latestOrientationResult,
       shakeResult: latestShakeResult,
       sensorsValid: Boolean(latestOrientationSample && !stale),
+      isCalibrated: Boolean(calibration),
       stale,
       nowMs: Date.now(),
     });
@@ -310,6 +332,7 @@ function initApp() {
       shakeResult: latestShakeResult,
       linearAccel: latestLinearAccel,
       accelSource: latestAccelSource,
+      accelSourceLabel: latestAccelSourceLabel,
       gravityReliable: latestGravityReliable,
       screenAngle,
     });
@@ -332,6 +355,7 @@ function initApp() {
 
   const sensorManager = createSensorManager({
     sampleStaleMs: controllerConfig.sampleStaleMs,
+    desktopDetectMs: controllerConfig.desktopDetectMs,
     onSample: (sample) => {
       if (sample.type === "orientation") {
         if (simulatorEnabled) {
@@ -350,6 +374,7 @@ function initApp() {
           linearAccel: sample.linearAccel,
           gravityReliable: sample.gravityReliable,
           accelSource: sample.accelSource,
+          accelSourceLabel: sample.accelSourceLabel,
           screenAngle: sample.screenAngle,
           timestampMs: sample.timestampMs,
           stale: false,
@@ -365,6 +390,7 @@ function initApp() {
           orientationState
         ),
         sensorsValid: false,
+        isCalibrated: Boolean(calibration),
         stale: true,
         nowMs: Date.now(),
       });
@@ -378,7 +404,6 @@ function initApp() {
     onLog: (level, msg) => ui.appendLog(level, msg),
   });
 
-  // Timer de seguridad del controlador (expira pulsos de 500 ms y detecta muestras perdidas)
   setInterval(() => {
     controller.checkTimers(Date.now());
   }, 50);
@@ -404,7 +429,7 @@ function initApp() {
 
   function startDesktopSimulator() {
     if (sensorManager.hasValidHardwareSamples()) {
-      ui.appendLog("warn", "Ya hay sensores físicos activos; el simulador solo aplica en escritorio sin hardware.");
+      ui.appendLog("warn", "Ya hay sensores físicos activos; el simulador solo aplica en escritorio.");
       return;
     }
     if (simulatorEnabled) {
@@ -412,6 +437,7 @@ function initApp() {
       return;
     }
     sensorManager.desactivar();
+    if (ui.el.btnSensorsToggle) ui.el.btnSensorsToggle.textContent = "Activar Sensores";
     simulatorEnabled = true;
     if (ui.el.btnSimEnable) ui.el.btnSimEnable.textContent = "Detener flujo simulado";
     ui.updateSensorsBadge("simulated", "Simulación local");
@@ -425,6 +451,7 @@ function initApp() {
         linearAccel: { x: 0, y: 0, z: 0 },
         gravityReliable: true,
         accelSource: "simulated",
+        accelSourceLabel: "Simulada",
         screenAngle: sim.screenAngle,
         timestampMs: performance.now(),
         stale: false,
@@ -450,6 +477,16 @@ function initApp() {
     }
   }
 
+  function computeDeviceAccelForWorldZ(betaDeg, gammaDeg, azWorld) {
+    const b = (betaDeg * Math.PI) / 180;
+    const g = (gammaDeg * Math.PI) / 180;
+    return {
+      x: azWorld * (-Math.cos(b) * Math.sin(g)),
+      y: azWorld * Math.sin(b),
+      z: azWorld * (Math.cos(b) * Math.cos(g)),
+    };
+  }
+
   function triggerSimulatedShake(direction) {
     if (!simulatorEnabled) {
       startDesktopSimulator();
@@ -459,17 +496,16 @@ function initApp() {
     const brake = direction === "UP" ? -5.0 : 5.0;
     const baseTs = performance.now();
 
-    // Impulso inicial en Z mundo
     processSample({
       orientation: { alpha: sim.alpha, beta: sim.beta, gamma: sim.gamma },
       linearAccel: computeDeviceAccelForWorldZ(sim.beta, sim.gamma, peak),
       gravityReliable: true,
       accelSource: "simulated",
+      accelSourceLabel: "Simulada",
       screenAngle: sim.screenAngle,
       timestampMs: baseTs,
     });
 
-    // Frenado opuesto a los 160 ms (dentro de ventana 100-300 ms)
     setTimeout(() => {
       if (!simulatorEnabled) return;
       processSample({
@@ -477,6 +513,7 @@ function initApp() {
         linearAccel: computeDeviceAccelForWorldZ(sim.beta, sim.gamma, brake),
         gravityReliable: true,
         accelSource: "simulated",
+        accelSourceLabel: "Simulada",
         screenAngle: sim.screenAngle,
         timestampMs: baseTs + 160,
       });
@@ -488,30 +525,20 @@ function initApp() {
       startDesktopSimulator();
     }
     const sim = readSimulatorSample();
-    // Un solo pico negativo sin fase previa no debe disparar si está en cooldown o sin frenado
     processSample({
       orientation: { alpha: sim.alpha, beta: sim.beta, gamma: sim.gamma },
       linearAccel: computeDeviceAccelForWorldZ(sim.beta, sim.gamma, -6.5),
       gravityReliable: true,
       accelSource: "simulated",
+      accelSourceLabel: "Simulada",
       screenAngle: sim.screenAngle,
       timestampMs: performance.now(),
     });
     ui.appendLog("info", "Pulso aislado inyectado: sin fase opuesta en 100–300 ms no dispara comando.");
   }
 
-  function computeDeviceAccelForWorldZ(betaDeg, gammaDeg, azWorld) {
-    const b = (betaDeg * Math.PI) / 180;
-    const g = (gammaDeg * Math.PI) / 180;
-    return {
-      x: azWorld * (-Math.cos(b) * Math.sin(g)),
-      y: azWorld * Math.sin(b),
-      z: azWorld * (Math.cos(b) * Math.cos(g)),
-    };
-  }
-
   // ====================================================================
-  // Salud API / RDS, Sesión y Catálogo Real
+  // Salud API / RDS, Sesión y Catálogo Real + WSS
   // ====================================================================
   async function verifyHealth() {
     try {
@@ -529,27 +556,37 @@ function initApp() {
     }
   }
 
-  async function loadVehicleCatalogAndConnectWs() {
+  function connectWssNow() {
     const vid = Math.max(1, Number(ui.el.inputVehicleId?.value || APP_CONFIG.defaultVehicleId));
     vehicleId = vid;
-
-    const cmds = await apiClient.getVehicleCommands(vehicleId);
-    activeCatalog = cmds;
-    catalogSource = "Catálogo AWS";
-    controller.setCatalog(activeCatalog);
-    controller.setUserRole(currentUser?.rol || "USUARIO");
-    ui.renderTactileButtons(activeCatalog, currentUser?.rol || "USUARIO", (cf) => {
-      controller.solicitarComandoTactil(cf);
-    });
-    ui.updateSessionUi({ user: currentUser, catalogSource });
-    ui.appendLog("success", `Catálogo real cargado para unidad #${vehicleId} (${cmds.length} entradas).`);
-
     const customPath = ui.el.inputWsPath?.value?.trim() || APP_CONFIG.wsPathTemplate;
     wsClient.connect({
       vehicleId,
       token: apiClient.getAccessToken(),
       customPath,
     });
+  }
+
+  async function loadVehicleCatalogAndConnectWs() {
+    const vid = Math.max(1, Number(ui.el.inputVehicleId?.value || APP_CONFIG.defaultVehicleId));
+    vehicleId = vid;
+
+    try {
+      const cmds = await apiClient.getVehicleCommands(vehicleId);
+      activeCatalog = cmds;
+      catalogSource = "Catálogo AWS";
+      controller.setCatalog(activeCatalog);
+      controller.setUserRole(currentUser?.rol || "USUARIO");
+      ui.renderTactileButtons(activeCatalog, currentUser?.rol || "USUARIO", (cf) => {
+        controller.solicitarComandoTactil(cf);
+      });
+      ui.updateSessionUi({ user: currentUser, catalogSource });
+      ui.appendLog("success", `Catálogo real cargado para unidad #${vehicleId} (${cmds.length} entradas).`);
+    } catch (err) {
+      ui.appendLog("error", `No se pudo cargar catálogo de unidad #${vehicleId}: ${err?.message || "Error"}`);
+    }
+
+    connectWssNow();
   }
 
   function handleLogoutCleanup() {
@@ -566,22 +603,27 @@ function initApp() {
   }
 
   // ====================================================================
-  // Eventos UI y seguridad global
+  // Eventos UI y blindaje táctil del botón mantenido
   // ====================================================================
+  ui.el.btnQuickConnection?.addEventListener("click", () => {
+    ui.openTab(ui.el.tabBtnConnection);
+  });
+
   ui.el.btnSensorsToggle?.addEventListener("click", async () => {
     if (sensorManager.isActive()) {
       sensorManager.desactivar();
       controller.detener({ emergency: true, stopSensors: true, reason: "SENSORS_DEACTIVATED" });
-      ui.el.btnSensorsToggle.textContent = "Activar sensores";
+      ui.el.btnSensorsToggle.textContent = "Activar Sensores";
       return;
     }
 
     stopDesktopSimulator({ silent: true });
-    // Llamada inmediata en el click para preservar gesto de usuario en iOS
     const res = await sensorManager.activar();
     if (res.ok) {
-      ui.el.btnSensorsToggle.textContent = "Desactivar sensores";
+      ui.el.btnSensorsToggle.textContent = "Desactivar Sensores";
       controller.iniciar();
+    } else if (res.reason === "API_UNSUPPORTED" || res.reason === "INSECURE_CONTEXT") {
+      ui.openTab(ui.el.tabBtnSettings);
     }
   });
 
@@ -592,14 +634,16 @@ function initApp() {
       return;
     }
     calibration = createNeutralCalibration(sample, orientationConfig);
+    autoCalibrated = false;
     orientationState = createInitialOrientationState();
-    ui.updateCalibrationSummary(calibration);
+    ui.updateCalibrationSummary(calibration, false);
     processSample({
       orientation: sample,
       screenAngle: sample.screenAngle ?? sensorManager.getScreenAngle(),
       timestampMs: performance.now(),
     });
-    ui.appendLog("success", "Postura neutral recalibrada.");
+    vibrateFeedback(15);
+    ui.appendLog("success", "Postura neutral calibrada manualmente.");
   });
 
   ui.el.btnModeLocal?.addEventListener("click", () => {
@@ -610,22 +654,88 @@ function initApp() {
     controller.setControlMode(CONTROL_MODES.REMOTO);
   });
 
-  // Habilitación mantenida (hombre muerto)
-  const releaseDeadman = () => controller.setDeadmanHeld(false);
-  ui.el.btnDeadman?.addEventListener("pointerdown", (event) => {
-    event.preventDefault();
-    try {
-      ui.el.btnDeadman.setPointerCapture(event.pointerId);
-    } catch {
-      // noop
-    }
-    controller.setDeadmanHeld(true);
-  });
-  ui.el.btnDeadman?.addEventListener("pointerup", releaseDeadman);
-  ui.el.btnDeadman?.addEventListener("pointercancel", releaseDeadman);
-  ui.el.btnDeadman?.addEventListener("lostpointercapture", releaseDeadman);
+  // Blindaje estricto del botón de habilitación mantenida (hombre muerto)
+  const deadmanBtn = ui.el.btnDeadman;
+  if (deadmanBtn) {
+    let activePointerId = null;
+    let activeTouchFallback = false;
+
+    const blockBrowserLongPress = (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+    };
+    deadmanBtn.addEventListener("contextmenu", blockBrowserLongPress);
+    deadmanBtn.addEventListener("dragstart", blockBrowserLongPress);
+    deadmanBtn.addEventListener("selectstart", blockBrowserLongPress);
+
+    const engageDeadman = () => {
+      controller.setDeadmanHeld(true);
+    };
+
+    const releaseDeadman = () => {
+      if (activePointerId === null && !activeTouchFallback) return;
+      activePointerId = null;
+      activeTouchFallback = false;
+      controller.setDeadmanHeld(false);
+    };
+
+    deadmanBtn.addEventListener("pointerdown", (event) => {
+      if (event.button !== undefined && event.button !== 0 && event.pointerType === "mouse") return;
+      event.preventDefault();
+      if (activePointerId !== null) return;
+      activePointerId = event.pointerId;
+      activeTouchFallback = false;
+      try {
+        deadmanBtn.setPointerCapture(event.pointerId);
+      } catch {
+        // Algunos navegadores móviles no soportan Pointer Capture en ciertos elementos
+      }
+      engageDeadman();
+    });
+
+    deadmanBtn.addEventListener("pointerup", (event) => {
+      if (activePointerId !== event.pointerId) return;
+      event.preventDefault();
+      releaseDeadman();
+    });
+
+    deadmanBtn.addEventListener("pointercancel", (event) => {
+      if (activePointerId !== event.pointerId) return;
+      releaseDeadman();
+    });
+
+    deadmanBtn.addEventListener("lostpointercapture", (event) => {
+      if (activePointerId !== event.pointerId) return;
+      releaseDeadman();
+    });
+
+    // Respaldo touch limpio solo si no hubo pointerdown activo (sin doble disparo)
+    deadmanBtn.addEventListener(
+      "touchstart",
+      (event) => {
+        event.preventDefault();
+        if (activePointerId !== null || activeTouchFallback) return;
+        activeTouchFallback = true;
+        engageDeadman();
+      },
+      { passive: false }
+    );
+
+    deadmanBtn.addEventListener("touchend", () => {
+      if (!activeTouchFallback) return;
+      releaseDeadman();
+    });
+
+    deadmanBtn.addEventListener("touchcancel", () => {
+      if (!activeTouchFallback) return;
+      releaseDeadman();
+    });
+
+    window.addEventListener("blur", releaseDeadman);
+  }
 
   ui.el.btnEmergencyStop?.addEventListener("click", () => {
+    vibrateFeedback([20, 40, 20]);
     controller.detener({ emergency: true, reason: "UI_STOP_BUTTON" });
   });
 
@@ -634,6 +744,7 @@ function initApp() {
     const isInput = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
     if (event.code === "Escape" || (event.code === "Space" && !isInput)) {
       event.preventDefault();
+      vibrateFeedback([20, 40, 20]);
       controller.detener({ emergency: true, reason: `KEY_${event.code.toUpperCase()}` });
     }
   });
@@ -650,7 +761,7 @@ function initApp() {
     wsClient.disconnect({ silent: true });
   });
 
-  // Formulario de login AWS
+  // Conexión, login y WSS
   ui.el.loginForm?.addEventListener("submit", async (event) => {
     event.preventDefault();
     const email = ui.el.inputEmail?.value?.trim() || "";
@@ -663,6 +774,7 @@ function initApp() {
       currentUser = tokenRes.usuario;
       if (ui.el.inputPassword) ui.el.inputPassword.value = "";
       controller.setChannels({ authenticated: true });
+      ui.updateSessionUi({ user: currentUser, catalogSource });
       ui.appendLog("success", `Sesión iniciada como ${currentUser.nombre} (${currentUser.rol}).`);
       await loadVehicleCatalogAndConnectWs();
     } catch (err) {
@@ -686,14 +798,10 @@ function initApp() {
   ui.el.btnHealthCheck?.addEventListener("click", verifyHealth);
 
   ui.el.btnWsReconnect?.addEventListener("click", () => {
-    if (!apiClient.getAccessToken()) return;
-    const vid = Math.max(1, Number(ui.el.inputVehicleId?.value || APP_CONFIG.defaultVehicleId));
-    vehicleId = vid;
-    wsClient.connect({
-      vehicleId,
-      token: apiClient.getAccessToken(),
-      customPath: ui.el.inputWsPath?.value?.trim() || APP_CONFIG.wsPathTemplate,
-    });
+    if (!apiClient.getAccessToken()) {
+      ui.appendLog("warn", "Intentando diagnóstico WSS sin JWT (el servidor debe rechazar con 4401 si exige sesión).");
+    }
+    connectWssNow();
   });
 
   ui.el.btnExhibicionCheck?.addEventListener("click", async () => {
@@ -702,11 +810,11 @@ function initApp() {
       ui.appendLog(
         "info",
         list.length > 0
-          ? `Unidades en exhibición disponibles: ${list.map((u) => `#${u.id_vehiculo} ${u.nombre}`).join(", ")}`
-          : "No hay unidades públicas en estado EXHIBICION actualmente."
+          ? `Unidades en exhibición: ${list.map((u) => `#${u.id_vehiculo} ${u.nombre}`).join(", ")}`
+          : "No hay unidades en estado EXHIBICION actualmente."
       );
     } catch (err) {
-      ui.appendLog("error", `No se pudo consultar /api/public/exhibicion: ${err?.message || "Error"}`);
+      ui.appendLog("error", `Error al consultar /api/public/exhibicion: ${err?.message || "Error"}`);
     }
   });
 
@@ -719,7 +827,8 @@ function initApp() {
     if (!calibration) {
       const s = readSimulatorSample();
       calibration = createNeutralCalibration(s, orientationConfig);
-      ui.updateCalibrationSummary(calibration);
+      autoCalibrated = false;
+      ui.updateCalibrationSummary(calibration, false);
     }
     if (ui.el.simAlpha) ui.el.simAlpha.value = String(Math.round(calibration.alpha0));
     if (ui.el.simBeta) ui.el.simBeta.value = String(Math.round(calibration.beta0));
@@ -730,11 +839,15 @@ function initApp() {
   ui.el.btnSimShakeDown?.addEventListener("click", () => triggerSimulatedShake("DOWN"));
   ui.el.btnSimBrakeOnly?.addEventListener("click", triggerIsolatedBrakeTest);
 
-  // Umbrales ajustables
+  // Ajustes de umbrales e inversión de ejes
   function syncThresholdsFromInputs() {
     orientationConfig.tractionDeadzoneDeg = Number(ui.el.cfgTractionDeadzone?.value || 10);
     orientationConfig.cabinDeadzoneDeg = Number(ui.el.cfgCabinDeadzone?.value || 15);
     orientationConfig.hysteresisDeg = Number(ui.el.cfgHysteresis?.value ?? 3);
+    orientationConfig.invertBeta = Boolean(ui.el.cfgInvertBeta?.checked);
+    orientationConfig.invertGamma = Boolean(ui.el.cfgInvertGamma?.checked);
+    orientationConfig.invertAlpha = Boolean(ui.el.cfgInvertAlpha?.checked);
+
     shakeConfig.thresholdMs2 = Number(ui.el.cfgShakeThreshold?.value || 5);
     shakeConfig.cooldownMs = Number(ui.el.cfgShakeCooldown?.value || 800);
     shakeConfig.pulseMs = Number(ui.el.cfgShakePulse?.value || 500);
@@ -757,6 +870,9 @@ function initApp() {
     ui.el.cfgShakeThreshold,
     ui.el.cfgShakeCooldown,
     ui.el.cfgShakePulse,
+    ui.el.cfgInvertBeta,
+    ui.el.cfgInvertGamma,
+    ui.el.cfgInvertAlpha,
   ].forEach((input) => input?.addEventListener("change", syncThresholdsFromInputs));
 
   ui.el.btnResetThresholds?.addEventListener("click", () => {
@@ -771,10 +887,13 @@ function initApp() {
     if (ui.el.cfgShakeThreshold) ui.el.cfgShakeThreshold.value = String(shakeConfig.thresholdMs2);
     if (ui.el.cfgShakeCooldown) ui.el.cfgShakeCooldown.value = String(shakeConfig.cooldownMs);
     if (ui.el.cfgShakePulse) ui.el.cfgShakePulse.value = String(shakeConfig.pulseMs);
+    if (ui.el.cfgInvertBeta) ui.el.cfgInvertBeta.checked = false;
+    if (ui.el.cfgInvertGamma) ui.el.cfgInvertGamma.checked = false;
+    if (ui.el.cfgInvertAlpha) ui.el.cfgInvertAlpha.checked = false;
 
     controller.setConfig(controllerConfig);
     renderVisualizerFrame();
-    ui.appendLog("info", "Umbrales restablecidos a valores iniciales.");
+    ui.appendLog("info", "Umbrales y ejes restablecidos.");
   });
 
   ui.el.btnClearConsole?.addEventListener("click", () => ui.clearLog());
@@ -783,7 +902,7 @@ function initApp() {
   renderVisualizerFrame();
   verifyHealth();
   setInterval(verifyHealth, APP_CONFIG.healthPollMs);
-  ui.appendLog("info", "Laboratorio sensorial iniciado en estado DESARMADO (modo LOCAL).");
+  ui.appendLog("info", "Cabina sensorial lista en DESARMADO / LOCAL.");
 }
 
 if (typeof document !== "undefined") {

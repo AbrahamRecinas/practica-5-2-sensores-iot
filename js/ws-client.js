@@ -1,10 +1,44 @@
 /**
  * Cliente WebSocket seguro (WSS) para operador (/ws/vehiculo/{id_vehiculo}).
- * - Reconexión exponencial con límite de intentos (sin reintentar ante 1008/4001/4003/4401/4403).
- * - Heartbeat {"evento":"PING"} cada 25 s para mantener vivo WSS detrás de Caddy.
- * - Filtrado estricto por id_vehiculo y correlación HTTP↔WSS diferenciando
- *   evento difundido por backend vs confirmación física del ESP8266.
+ * - Diagnóstico transparente: expone readyState (CONNECTING/OPEN/CLOSING/CLOSED),
+ *   URL enmascarada (?token=***), código de cierre (1006, 1008, 4001, 4003, 4401, 4403, 4404) y motivo.
+ * - Heartbeat {"evento":"PING"} cada 25 s y registro de PONG.
+ * - Reconexión exponencial acotada; cancela reintentos ante rechazo de autenticación/permisos.
+ * - Filtrado estricto por id_vehiculo y correlación HTTP↔WSS.
  */
+
+export const WS_READY_STATES = Object.freeze(["CONNECTING", "OPEN", "CLOSING", "CLOSED"]);
+
+const NON_RETRYABLE_CLOSE_CODES = new Set([1008, 4001, 4003, 4401, 4403, 4404]);
+
+/**
+ * Traduce códigos estándar y personalizados de cierre WebSocket a diagnóstico legible.
+ */
+export function describeWsCloseCode(code, reason = "") {
+  const cleanReason = reason ? ` (${reason})` : "";
+  switch (Number(code)) {
+    case 1000:
+      return `Cierre normal${cleanReason}`;
+    case 1006:
+      return `Cierre anormal 1006: red, TLS, proxy Caddy o ruta WSS inalcanzable${cleanReason}`;
+    case 1008:
+      return `Rechazo de política 1008${cleanReason}`;
+    case 4001:
+    case 4401:
+      return `Token JWT requerido, inválido o expirado (${code})${cleanReason}`;
+    case 4003:
+    case 4403:
+      return `Permisos insuficientes o acceso revocado (${code})${cleanReason}`;
+    case 4404:
+      return `Vehículo no encontrado o inactivo (${code})${cleanReason}`;
+    default:
+      return `Código ${code || "desconocido"}${cleanReason}`;
+  }
+}
+
+export function maskWsTokenUrl(rawUrl) {
+  return String(rawUrl || "").replace(/([?&]token=)[^&]+/i, "$1***");
+}
 
 export function createWsClient({
   wsBaseUrl,
@@ -26,24 +60,53 @@ export function createWsClient({
   let manualClose = false;
   let activeConfig = null; // { vehicleId, token, customPath }
   let status = "disconnected";
+  let maskedUrl = "";
+  let lastCloseCode = null;
+  let lastCloseReason = "";
+  let lastPongAtMs = null;
 
   function log(level, message) {
     if (typeof onLog === "function") onLog(level, message);
   }
 
+  function getReadyStateName() {
+    if (!socket) return "CLOSED";
+    return WS_READY_STATES[socket.readyState] || "CLOSED";
+  }
+
+  function getDiagnostics() {
+    return {
+      status,
+      connected: status === "connected",
+      readyStateName: getReadyStateName(),
+      maskedUrl,
+      lastCloseCode,
+      lastCloseReason,
+      lastPongAtMs,
+      reconnectAttempt,
+      maxReconnectAttempts,
+    };
+  }
+
   function setStatus(nextStatus, detail = "") {
     status = nextStatus;
     if (typeof onStatusChange === "function") {
-      onStatusChange({ status: nextStatus, connected: nextStatus === "connected", detail });
+      onStatusChange({
+        status: nextStatus,
+        connected: nextStatus === "connected",
+        detail,
+        diagnostics: getDiagnostics(),
+      });
     }
   }
 
   function buildWsUrl({ vehicleId, token, customPath }) {
     const rawPath = (customPath || pathTemplate || "/ws/vehiculo/{id_vehiculo}").trim();
     const resolvedPath = rawPath.replace("{id_vehiculo}", String(vehicleId));
-    const fullUrl = resolvedPath.startsWith("wss://")
-      ? resolvedPath
-      : `${wsBaseUrl}${resolvedPath.startsWith("/") ? "" : "/"}${resolvedPath}`;
+    const fullUrl =
+      resolvedPath.startsWith("wss://") || resolvedPath.startsWith("ws://")
+        ? resolvedPath
+        : `${wsBaseUrl}${resolvedPath.startsWith("/") ? "" : "/"}${resolvedPath}`;
 
     if (!fullUrl.startsWith("wss://")) {
       throw new Error("Solo se permiten conexiones WebSocket cifradas (wss://).");
@@ -83,10 +146,12 @@ export function createWsClient({
     }, heartbeatMs);
   }
 
-  function connect({ vehicleId, token, customPath = null }) {
+  function connect({ vehicleId, token = null, customPath = null }) {
     disconnect({ silent: true });
     manualClose = false;
     reconnectAttempt = 0;
+    lastCloseCode = null;
+    lastCloseReason = "";
     activeConfig = { vehicleId: Number(vehicleId), token, customPath };
     openSocket();
   }
@@ -97,33 +162,40 @@ export function createWsClient({
     try {
       url = buildWsUrl(activeConfig);
     } catch (err) {
+      maskedUrl = "";
       setStatus("error", err.message);
       log("error", `URL WSS inválida: ${err.message}`);
       return;
     }
 
-    setStatus("connecting", `Conectando WSS (unidad #${activeConfig.vehicleId})...`);
-    const safeDisplayUrl = url.replace(/([?&]token=)[^&]+/i, "$1***");
-    log("info", `Abriendo canal WSS: ${safeDisplayUrl}`);
-
+    maskedUrl = maskWsTokenUrl(url);
     try {
       socket = new WebSocket(url);
     } catch (err) {
       setStatus("error", err?.message || "No se pudo instanciar WebSocket");
+      log("error", `Fallo al crear WebSocket (${maskedUrl}): ${err?.message || "Error"}`);
       scheduleReconnect("WS_INIT_ERROR");
       return;
     }
 
+    setStatus("connecting", `Conectando WSS (${getReadyStateName()})...`);
+    log("info", `WSS [${getReadyStateName()}] → ${maskedUrl}`);
+
     socket.addEventListener("open", () => {
       reconnectAttempt = 0;
+      setStatus("connected", `OPEN · unidad #${activeConfig.vehicleId}`);
       startHeartbeat();
-      setStatus("connected", `Conectado (unidad #${activeConfig.vehicleId})`);
-      log("success", `Canal WSS conectado para unidad #${activeConfig.vehicleId}.`);
+      log("success", `WSS [${getReadyStateName()}] conectado en ${maskedUrl}`);
     });
 
     socket.addEventListener("message", (event) => {
       const normalized = parseAndNormalizeWsMessage(event.data, activeConfig.vehicleId);
       if (!normalized) return;
+
+      if (normalized.eventType === "PONG") {
+        lastPongAtMs = Date.now();
+        setStatus(status, `OPEN · PONG recibido`);
+      }
 
       if (normalized.ignoredByVehicleFilter) {
         log("info", `Evento WSS ignorado (pertenece a vehículo #${normalized.vehicleId}).`);
@@ -136,33 +208,37 @@ export function createWsClient({
     });
 
     socket.addEventListener("error", () => {
-      log("error", "Error en socket WSS.");
+      const stateName = getReadyStateName();
+      log("error", `Error en socket WSS [estado=${stateName}] (${maskedUrl}).`);
       if (status !== "connected") {
-        setStatus("error", "Error de conexión WSS");
+        setStatus("error", `Error WSS (${stateName})`);
       }
     });
 
     socket.addEventListener("close", (event) => {
-      socket = null;
-      clearHeartbeatTimer();
       const code = event.code;
       const reason = event.reason || "";
+      const diagnostic = describeWsCloseCode(code, reason);
+      socket = null;
+      clearHeartbeatTimer();
+      lastCloseCode = code;
+      lastCloseReason = reason;
 
       if (manualClose) {
-        setStatus("disconnected", "Desconectado");
+        setStatus("disconnected", "CLOSED (manual)");
         return;
       }
 
-      log("warn", `WSS cerrado inesperadamente (código ${code}${reason ? `: ${reason}` : ""}).`);
-      setStatus("disconnected", `Cerrado (${code})`);
+      log("warn", `WSS [CLOSED] ${diagnostic}`);
+      setStatus("disconnected", `CLOSED (${code})`);
 
       if (typeof onUnexpectedClose === "function") {
-        onUnexpectedClose({ code, reason });
+        onUnexpectedClose({ code, reason, diagnostic });
       }
 
-      if (code === 1008 || code === 4001 || code === 4003 || code === 4401 || code === 4403) {
-        setStatus("error", `Rechazado por autenticación/permisos (${code})`);
-        log("error", `Reconexión WSS cancelada por rechazo de sesión (${code}).`);
+      if (NON_RETRYABLE_CLOSE_CODES.has(code)) {
+        setStatus("error", diagnostic);
+        log("error", `Reconexión WSS detenida: ${diagnostic}`);
         return;
       }
 
@@ -215,6 +291,7 @@ export function createWsClient({
     disconnect,
     isConnected: () => status === "connected",
     getStatus: () => status,
+    getDiagnostics,
   };
 }
 

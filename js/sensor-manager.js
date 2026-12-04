@@ -1,8 +1,9 @@
 /**
  * Gestor de sensores inerciales del navegador (DeviceOrientationEvent / DeviceMotionEvent).
  * - Solicita permisos iOS desde gesto de usuario (sin awaits previos) y es compatible directo en Android.
- * - Usa marcas de tiempo monotónicas performance.now(), detecta muestras atrasadas/obsoletas,
- *   normaliza por orientación de pantalla y estima gravedad por pasa-bajos si falta acceleration.
+ * - Soporta respaldo deviceorientationabsolute y dispositivos sin magnetómetro (alpha null -> 0).
+ * - Usa marcas de tiempo monotónicas performance.now(), evita falsos positivos de señal obsoleta
+ *   cuando el teléfono está quieto y estima gravedad por pasa-bajos si event.acceleration es null.
  * - Retira todos los listeners y temporizadores limpiamente en desactivar().
  */
 
@@ -126,8 +127,8 @@ export function createGravityEstimator({ tauSeconds = 0.25, warmupMs = 150, minS
 }
 
 export function createSensorManager({
-  sampleStaleMs = 600,
-  desktopDetectMs = 1200,
+  sampleStaleMs = 1500,
+  desktopDetectMs = 1500,
   onSample = null,
   onStale = null,
   onStatusChange = null,
@@ -135,11 +136,13 @@ export function createSensorManager({
 } = {}) {
   let active = false;
   let screenAngle = readScreenAngle();
-  let lastOrientation = null; // { alpha, beta, gamma, timestampMs }
+  let lastOrientation = null; // { alpha, beta, gamma, timestampMs, alphaAvailable }
   let lastOrientationTs = -Infinity;
+  let lastPrimaryOrientationTs = -Infinity;
   let lastMotionTs = -Infinity;
   let lastValidSampleTs = -Infinity;
   let receivedAnyValidSample = false;
+  let alphaNullWarned = false;
 
   let staleTimer = null;
   let desktopTimer = null;
@@ -160,22 +163,42 @@ export function createSensorManager({
   function handleScreenOrientationChange() {
     screenAngle = readScreenAngle();
     log("info", `Orientación de pantalla normalizada a ${screenAngle}°.`);
-    emitStatus(active ? "active" : "inactive", `Pantalla ${screenAngle}°`);
+    emitStatus(active ? (staleNotified ? "stale" : "active") : "inactive", `Pantalla ${screenAngle}°`);
   }
 
-  function handleDeviceOrientation(event) {
+  function processOrientationEvent(event, sourceName) {
     if (!active) return;
     const now = performance.now();
+
+    // Si deviceorientation estándar está activo (< 400 ms), ignorar el fallback absoluto para no duplicar
+    if (sourceName === "absolute" && (now - lastPrimaryOrientationTs) < 400) {
+      return;
+    }
+
     if (now < lastOrientationTs) return; // Descartar marcas no monotónicas
 
-    if (!isFiniteNum(event.alpha) || !isFiniteNum(event.beta) || !isFiniteNum(event.gamma)) {
-      // Valores null (común en PC sin hardware o mientras inicializa)
+    if (!isFiniteNum(event.beta) || !isFiniteNum(event.gamma)) {
       return;
+    }
+
+    const alphaAvailable = isFiniteNum(event.alpha);
+    const alphaVal = alphaAvailable ? Number(event.alpha) : 0;
+
+    if (!alphaAvailable && !alphaNullWarned) {
+      alphaNullWarned = true;
+      log("warn", "Magnetómetro (alpha) no disponible; inclinación β/γ activa y brújula fija en 0°.");
+    }
+
+    if (sourceName === "primary") {
+      lastPrimaryOrientationTs = now;
     }
 
     lastOrientationTs = now;
     lastValidSampleTs = now;
-    staleNotified = false;
+    if (staleNotified) {
+      staleNotified = false;
+      emitStatus("active", "Señal de sensores restablecida", { desktopFallbackSuggested: false });
+    }
 
     if (!receivedAnyValidSample) {
       receivedAnyValidSample = true;
@@ -187,10 +210,11 @@ export function createSensorManager({
     }
 
     lastOrientation = {
-      alpha: Number(event.alpha),
+      alpha: alphaVal,
       beta: Number(event.beta),
       gamma: Number(event.gamma),
-      absolute: Boolean(event.absolute),
+      absolute: Boolean(event.absolute || sourceName === "absolute"),
+      alphaAvailable,
       timestampMs: now,
     };
 
@@ -204,12 +228,21 @@ export function createSensorManager({
           beta: lastOrientation.beta,
           gamma: lastOrientation.gamma,
           absolute: lastOrientation.absolute,
+          alphaAvailable: lastOrientation.alphaAvailable,
           timestampMs: now,
           screenAngle,
         },
         stale: false,
       });
     }
+  }
+
+  function handleDeviceOrientation(event) {
+    processOrientationEvent(event, "primary");
+  }
+
+  function handleDeviceOrientationAbsolute(event) {
+    processOrientationEvent(event, "absolute");
   }
 
   function handleDeviceMotion(event) {
@@ -223,18 +256,21 @@ export function createSensorManager({
     let linearAccel = null;
     let gravityReliable = false;
     let accelSource = "unavailable";
+    let accelSourceLabel = "No fiable";
     let gravityReason = "NO_DATA";
 
     if (acc && isFiniteNum(acc.x) && isFiniteNum(acc.y) && isFiniteNum(acc.z)) {
       linearAccel = { x: Number(acc.x), y: Number(acc.y), z: Number(acc.z) };
       gravityReliable = true;
       accelSource = "hardware_linear";
+      accelSourceLabel = "Lineal nativa";
       gravityReason = "NATIVE_LINEAR_ACCEL";
     } else if (accG && isFiniteNum(accG.x) && isFiniteNum(accG.y) && isFiniteNum(accG.z)) {
       const est = gravityEstimator.update(accG, lastOrientation, now);
       linearAccel = est.linearAccel;
       gravityReliable = est.gravityReliable;
       accelSource = "lowpass_estimated";
+      accelSourceLabel = gravityReliable ? "Estimada sin gravedad" : "No fiable";
       gravityReason = est.reason;
     }
 
@@ -252,6 +288,7 @@ export function createSensorManager({
         linearAccel,
         gravityReliable,
         accelSource,
+        accelSourceLabel,
         gravityReason,
         stale: false,
       });
@@ -265,18 +302,18 @@ export function createSensorManager({
       const now = performance.now();
       if (receivedAnyValidSample && (now - lastValidSampleTs) > sampleStaleMs && !staleNotified) {
         staleNotified = true;
-        log("warn", `Muestras de sensor atrasadas (> ${sampleStaleMs} ms sin señal válida).`);
-        emitStatus("stale", "Señal atrasada / perdida");
+        log("warn", `Muestras pausadas (> ${sampleStaleMs} ms sin eventos de sensor).`);
+        emitStatus("stale", "Muestras pausadas / sin señal");
         if (typeof onStale === "function") {
           onStale({ timestampMs: now, elapsedMs: now - lastValidSampleTs });
         }
       }
-    }, 200);
+    }, 250);
 
     desktopTimer = setTimeout(() => {
       if (!active || receivedAnyValidSample) return;
-      log("warn", "No se detectaron muestras físicas de sensores (entorno de escritorio o sin hardware).");
-      emitStatus("no_hardware", "Sin sensores físicos · usa Simulador local", {
+      log("warn", "Sin hardware de sensores detectado (abre en HTTPS móvil o usa Simulador local).");
+      emitStatus("no_hardware", "Sin hardware de sensores · usa Simulador", {
         desktopFallbackSuggested: true,
       });
     }, desktopDetectMs);
@@ -305,9 +342,9 @@ export function createSensorManager({
     }
 
     if (!window.isSecureContext) {
-      const msg = "Los sensores inerciales requieren contexto seguro (HTTPS).";
+      const msg = "Sensores bloqueados: abre la aplicación en HTTPS (contexto seguro).";
       log("error", msg);
-      emitStatus("insecure", msg);
+      emitStatus("insecure", msg, { desktopFallbackSuggested: true });
       return { ok: false, reason: "INSECURE_CONTEXT", message: msg };
     }
 
@@ -315,13 +352,13 @@ export function createSensorManager({
     const hasMotion = typeof window.DeviceMotionEvent !== "undefined";
 
     if (!hasOrientation && !hasMotion) {
-      const msg = "Este navegador/dispositivo no expone APIs DeviceOrientation/DeviceMotion.";
+      const msg = "Este navegador/dispositivo no soporta DeviceOrientation/DeviceMotion.";
       log("warn", msg);
       emitStatus("unsupported", msg, { desktopFallbackSuggested: true });
       return { ok: false, reason: "API_UNSUPPORTED", message: msg };
     }
 
-    // Solicitar permisos iOS de forma síncrona al inicio del gesto de usuario
+    // Solicitar permisos iOS de forma inmediata en el gesto de usuario (sin awaits previos)
     const oriPermFn =
       hasOrientation && typeof window.DeviceOrientationEvent.requestPermission === "function"
         ? () => window.DeviceOrientationEvent.requestPermission()
@@ -338,13 +375,13 @@ export function createSensorManager({
           motPermFn ? motPermFn() : Promise.resolve("granted"),
         ]);
         if (results.some((r) => r !== "granted")) {
-          const msg = "Permiso de sensores denegado por el usuario en iOS.";
+          const msg = "Sin permiso de sensores: acepta el acceso en Ajustes/Safari iOS.";
           log("error", msg);
           emitStatus("denied", msg);
           return { ok: false, reason: "PERMISSION_DENIED", message: msg };
         }
       } catch (err) {
-        const msg = err?.message || "No fue posible obtener permiso de sensores (iOS).";
+        const msg = err?.message || "Permiso de sensores rechazado en iOS.";
         log("error", msg);
         emitStatus("denied", msg);
         return { ok: false, reason: "PERMISSION_ERROR", message: msg };
@@ -354,8 +391,10 @@ export function createSensorManager({
     active = true;
     receivedAnyValidSample = false;
     staleNotified = false;
+    alphaNullWarned = false;
     lastOrientation = null;
     lastOrientationTs = -Infinity;
+    lastPrimaryOrientationTs = -Infinity;
     lastMotionTs = -Infinity;
     lastValidSampleTs = performance.now();
     screenAngle = readScreenAngle();
@@ -363,6 +402,7 @@ export function createSensorManager({
 
     if (hasOrientation) {
       window.addEventListener("deviceorientation", handleDeviceOrientation, true);
+      window.addEventListener("deviceorientationabsolute", handleDeviceOrientationAbsolute, true);
     }
     if (hasMotion) {
       window.addEventListener("devicemotion", handleDeviceMotion, true);
@@ -374,8 +414,8 @@ export function createSensorManager({
     }
 
     startWatchdogs();
-    log("info", "Listeners de orientación y movimiento activados.");
-    emitStatus("listening", "Esperando muestras del sensor...");
+    log("info", "Sensores activados; esperando primeras muestras...");
+    emitStatus("listening", "Esperando muestras...");
     return { ok: true };
   }
 
@@ -389,6 +429,7 @@ export function createSensorManager({
 
     if (typeof window !== "undefined") {
       window.removeEventListener("deviceorientation", handleDeviceOrientation, true);
+      window.removeEventListener("deviceorientationabsolute", handleDeviceOrientationAbsolute, true);
       window.removeEventListener("devicemotion", handleDeviceMotion, true);
       if (window.screen?.orientation?.removeEventListener) {
         window.screen.orientation.removeEventListener("change", handleScreenOrientationChange);

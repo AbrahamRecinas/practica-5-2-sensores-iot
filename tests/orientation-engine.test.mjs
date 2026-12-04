@@ -171,3 +171,16 @@ test("valores null/NaN y muestras atrasadas (stale) retornan 12 · Detener invá
   assert.equal(res.candidate.isValid, false);
   assert.equal(res.candidate.reason, "SAMPLE_STALE");
 });
+
+test("inversión rápida de ejes Pitch (beta) y Roll (gamma)", () => {
+  const cal = createNeutralCalibration({ alpha: 0, beta: 30, gamma: 0, screenAngle: 0 });
+  const cfgInv = { ...NO_SMOOTH, invertBeta: true, invertGamma: true };
+
+  // Con invertBeta=true, inclinar adelante (beta=15, Δβ=-15°) se invierte a +15° -> 2 Retroceder
+  let res = evaluateOrientation({ alpha: 0, beta: 15, gamma: 0, screenAngle: 0 }, cal, cfgInv);
+  assert.equal(res.candidate.physicalCode, 2);
+
+  // Con invertGamma=true, inclinar derecha (gamma=+15°) se invierte a -15° -> 8 Diagonal izquierda
+  res = evaluateOrientation({ alpha: 0, beta: 30, gamma: 15, screenAngle: 0 }, cal, cfgInv);
+  assert.equal(res.candidate.physicalCode, 8);
+});

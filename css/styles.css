@@ -1,52 +1,89 @@
 :root {
-  --sensor-bg: #0b1120;
-  --sensor-surface: #111827;
-  --sensor-border: #1e293b;
+  --bg-canvas: #0b1120;
+  --bg-surface: #111827;
+  --border-subtle: #1e293b;
+  --accent-cyan: #06b6d4;
+  --accent-emerald: #10b981;
+  --accent-amber: #f59e0b;
+  --accent-red: #ef4444;
 }
 
-body {
-  background-color: var(--sensor-bg);
-  color: #e2e8f0;
+.cockpit-body {
+  background-color: var(--bg-canvas);
+  color: #f1f5f9;
   min-height: 100vh;
 }
 
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.cockpit-header {
+  background-color: rgba(11, 17, 32, 0.94);
+  backdrop-filter: blur(8px);
+  border-bottom: 1px solid var(--border-subtle);
+  z-index: 1030;
+}
+
+.cockpit-brand-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--accent-cyan);
+  box-shadow: 0 0 10px rgba(6, 182, 212, 0.7);
+  flex-shrink: 0;
+}
+
+.cockpit-card {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 0.75rem;
+}
+
+.cockpit-card-header {
+  background-color: rgba(15, 23, 42, 0.85);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
 .status-pill {
-  font-size: 0.78rem;
+  font-size: 0.72rem;
   font-weight: 600;
   letter-spacing: 0.01em;
 }
 
-.deadman-btn {
-  touch-action: none;
-  user-select: none;
-  -webkit-user-select: none;
-  min-height: 46px;
+/* Teléfono 3D animado en vivo */
+.phone-3d-stage {
+  width: 34px;
+  height: 34px;
+  perspective: 140px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
-.deadman-btn.is-held {
-  background-color: #198754;
-  border-color: #198754;
-  color: #ffffff;
-  box-shadow: 0 0 0 0.25rem rgba(25, 135, 84, 0.35);
+.phone-3d-body {
+  width: 20px;
+  height: 32px;
+  border-radius: 4px;
+  border: 2px solid var(--accent-cyan);
+  background: #0f172a;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 80ms linear;
+  box-shadow: 0 0 8px rgba(6, 182, 212, 0.25);
 }
 
-.stop-btn {
-  min-height: 46px;
-  letter-spacing: 0.04em;
-  box-shadow: 0 0 0 2px rgba(220, 53, 69, 0.35);
-}
-
-.stop-btn:focus-visible,
-.deadman-btn:focus-visible,
-button:focus-visible,
-input:focus-visible,
-select:focus-visible {
-  outline: 3px solid #38bdf8;
-  outline-offset: 2px;
+.phone-3d-screen {
+  width: 12px;
+  height: 22px;
+  border-radius: 2px;
+  background: rgba(6, 182, 212, 0.25);
 }
 
 .canvas-wrapper {
   width: 100%;
+  background-color: #060a14;
   overflow: hidden;
 }
 
@@ -54,42 +91,164 @@ select:focus-visible {
   display: block;
   width: 100%;
   height: auto;
-  aspect-ratio: 680 / 300;
+  aspect-ratio: 680 / 260;
+}
+
+/* Cinta de 4 etapas */
+.stage-chip {
+  background-color: #0b1120;
+  border: 1px solid var(--border-subtle);
+  border-radius: 0.5rem;
+  padding: 0.35rem 0.5rem;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.stage-title {
+  font-size: 0.68rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #94a3b8;
+}
+
+.stage-value {
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: #e2e8f0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Botón hombre muerto blindado contra gestos del navegador móvil */
+.thumb-dock {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 0.75rem;
+  padding: 0.65rem;
+}
+
+.arm-diagnostic-banner {
+  background-color: #0f172a;
+  border-left: 3px solid var(--accent-amber);
+  color: #fde68a;
+  padding: 0.35rem 0.6rem;
+  border-radius: 0.35rem;
+  margin-bottom: 0.5rem;
+  font-weight: 500;
+}
+
+.arm-diagnostic-banner.is-ready {
+  border-left-color: var(--accent-emerald);
+  color: #a7f3d0;
+}
+
+.arm-diagnostic-banner.is-armed {
+  border-left-color: var(--accent-cyan);
+  color: #a5f3fc;
+}
+
+.deadman-btn {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  min-height: 58px;
+  border: 2px solid var(--accent-amber);
+  background: rgba(245, 158, 11, 0.12);
+  color: #fef3c7;
+  border-radius: 0.65rem;
+  transition: transform 80ms ease, box-shadow 120ms ease, background-color 120ms ease;
+}
+
+.deadman-btn.is-held-local {
+  border-color: var(--accent-amber);
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.35), rgba(217, 119, 6, 0.5));
+  color: #ffffff;
+  box-shadow: 0 0 0 0.22rem rgba(245, 158, 11, 0.35);
+  transform: scale(0.99);
+}
+
+.deadman-btn.is-held-remote {
+  border-color: var(--accent-emerald);
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.4), rgba(5, 150, 105, 0.65));
+  color: #ffffff;
+  box-shadow: 0 0 0 0.25rem rgba(16, 185, 129, 0.45);
+  transform: scale(0.99);
+}
+
+.stop-btn {
+  min-height: 58px;
+  min-width: 96px;
+  background-color: var(--accent-red);
+  border-color: var(--accent-red);
+  border-radius: 0.65rem;
+  line-height: 1.1;
+  box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.3);
+}
+
+.tactile-grid {
+  grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+}
+
+.tactile-grid .btn {
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  min-height: 44px;
+}
+
+.cockpit-tabs .nav-link {
+  font-size: 0.82rem;
+  padding: 0.4rem 0.5rem;
+  color: #94a3b8;
+  border-radius: 0.5rem;
+}
+
+.cockpit-tabs .nav-link.active {
+  background-color: #0e7490;
+  color: #ffffff;
+}
+
+.ws-diag-card {
+  background-color: #0b1120;
+  border: 1px solid var(--border-subtle);
 }
 
 .metric-tile {
-  background-color: #0f172a;
-  border: 1px solid var(--sensor-border);
+  background-color: #0b1120;
+  border: 1px solid var(--border-subtle);
   border-radius: 0.5rem;
-  padding: 0.5rem 0.65rem;
+  padding: 0.45rem 0.6rem;
   display: flex;
   flex-direction: column;
-  gap: 0.15rem;
 }
 
 .metric-label {
   color: #94a3b8;
-  font-size: 0.74rem;
+  font-size: 0.72rem;
 }
 
 .metric-value {
   color: #f8fafc;
   font-weight: 600;
-  font-size: 0.88rem;
+  font-size: 0.86rem;
 }
 
 .console-log {
-  height: 200px;
+  height: 210px;
   overflow-y: auto;
   background-color: #060a14;
-  border: 1px solid var(--sensor-border);
-  border-radius: 0.4rem;
+  border: 1px solid var(--border-subtle);
+  border-radius: 0.5rem;
   padding: 0.5rem;
 }
 
 .console-log li {
-  padding: 0.15rem 0.25rem;
-  border-bottom: 1px dashed rgba(148, 163, 184, 0.12);
+  padding: 0.16rem 0.25rem;
+  border-bottom: 1px dashed rgba(148, 163, 184, 0.14);
   word-break: break-word;
 }
 
@@ -97,9 +256,34 @@ select:focus-visible {
   border-bottom: none;
 }
 
-@media (max-width: 576px) {
-  .stop-btn,
-  .deadman-btn {
-    width: 100%;
+button:focus-visible,
+input:focus-visible,
+select:focus-visible {
+  outline: 3px solid var(--accent-cyan);
+  outline-offset: 2px;
+}
+
+/* En móvil, fijar la barra ergonómica de pulgar en la parte inferior */
+@media (max-width: 991.98px) {
+  .cockpit-main {
+    padding-bottom: 195px;
+  }
+
+  .cockpit-footer {
+    margin-bottom: 185px;
+  }
+
+  .thumb-dock {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 1040;
+    border-radius: 0.9rem 0.9rem 0 0;
+    border-bottom: none;
+    background-color: rgba(17, 24, 39, 0.97);
+    backdrop-filter: blur(10px);
+    padding-bottom: calc(0.65rem + env(safe-area-inset-bottom));
+    box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.55);
   }
 }
