@@ -1,37 +1,108 @@
 :root {
   --bg-canvas: #0b1120;
   --bg-surface: #111827;
-  --border-subtle: #1e293b;
+  --border-subtle: rgba(255, 255, 255, 0.08);
   --accent-cyan: #06b6d4;
   --accent-emerald: #10b981;
   --accent-amber: #f59e0b;
   --accent-red: #ef4444;
 }
 
-.cockpit-body {
+html,
+body {
+  overscroll-behavior: none;
+  overflow-x: hidden;
   background-color: var(--bg-canvas);
   color: #f1f5f9;
-  min-height: 100vh;
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
 
+.cockpit-shell {
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+}
+
 .cockpit-header {
-  background-color: rgba(11, 17, 32, 0.94);
-  backdrop-filter: blur(8px);
+  background-color: rgba(11, 17, 32, 0.96);
   border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
   z-index: 1030;
 }
 
 .cockpit-brand-dot {
-  width: 10px;
-  height: 10px;
+  width: 9px;
+  height: 9px;
   border-radius: 50%;
   background: var(--accent-cyan);
-  box-shadow: 0 0 10px rgba(6, 182, 212, 0.7);
+  box-shadow: 0 0 8px rgba(6, 182, 212, 0.75);
   flex-shrink: 0;
+}
+
+.mode-switch .btn {
+  padding: 0.18rem 0.5rem;
+  font-size: 0.74rem;
+  font-weight: 700;
+}
+
+/* Pastillas compactas con punto de color */
+.status-strip {
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.status-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.status-dot-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.14rem 0.45rem;
+  border-radius: 999px;
+  font-size: 0.69rem;
+  font-weight: 600;
+  white-space: nowrap;
+  background-color: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--border-subtle);
+  color: #cbd5e1;
+}
+
+.status-dot-pill .dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background-color: #64748b;
+  flex-shrink: 0;
+}
+
+.status-dot-pill.is-ok .dot {
+  background-color: var(--accent-emerald);
+  box-shadow: 0 0 6px rgba(16, 185, 129, 0.75);
+}
+
+.status-dot-pill.is-warn .dot {
+  background-color: var(--accent-amber);
+  box-shadow: 0 0 6px rgba(245, 158, 11, 0.75);
+}
+
+.status-dot-pill.is-err .dot {
+  background-color: var(--accent-red);
+  box-shadow: 0 0 6px rgba(239, 68, 68, 0.75);
+}
+
+.status-dot-pill.is-info .dot {
+  background-color: var(--accent-cyan);
+  box-shadow: 0 0 6px rgba(6, 182, 212, 0.75);
+}
+
+.state-chip {
+  font-size: 0.68rem;
+  letter-spacing: 0.03em;
 }
 
 .cockpit-card {
@@ -41,29 +112,29 @@
 }
 
 .cockpit-card-header {
-  background-color: rgba(15, 23, 42, 0.85);
+  background-color: rgba(15, 23, 42, 0.88);
   border-bottom: 1px solid var(--border-subtle);
 }
 
-.status-pill {
-  font-size: 0.72rem;
+.pill-mini {
+  font-size: 0.68rem;
   font-weight: 600;
-  letter-spacing: 0.01em;
 }
 
 /* Teléfono 3D animado en vivo */
 .phone-3d-stage {
-  width: 34px;
-  height: 34px;
-  perspective: 140px;
+  width: 28px;
+  height: 28px;
+  perspective: 120px;
   display: flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
 }
 
 .phone-3d-body {
-  width: 20px;
-  height: 32px;
+  width: 17px;
+  height: 26px;
   border-radius: 4px;
   border: 2px solid var(--accent-cyan);
   background: #0f172a;
@@ -71,12 +142,11 @@
   align-items: center;
   justify-content: center;
   transition: transform 80ms linear;
-  box-shadow: 0 0 8px rgba(6, 182, 212, 0.25);
 }
 
 .phone-3d-screen {
-  width: 12px;
-  height: 22px;
+  width: 10px;
+  height: 17px;
   border-radius: 2px;
   background: rgba(6, 182, 212, 0.25);
 }
@@ -84,59 +154,79 @@
 .canvas-wrapper {
   width: 100%;
   background-color: #060a14;
+  border: 1px solid var(--border-subtle);
   overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
 #sensor-canvas {
   display: block;
   width: 100%;
   height: auto;
-  aspect-ratio: 680 / 260;
+  max-height: 250px;
 }
 
-/* Cinta de 4 etapas */
+/* Banda compacta de telemetría */
+.live-mini-readout {
+  font-size: 0.74rem;
+  color: #cbd5e1;
+}
+
 .stage-chip {
   background-color: #0b1120;
   border: 1px solid var(--border-subtle);
-  border-radius: 0.5rem;
-  padding: 0.35rem 0.5rem;
+  border-radius: 0.45rem;
+  padding: 0.24rem 0.38rem;
   display: flex;
   flex-direction: column;
-  height: 100%;
 }
 
 .stage-title {
-  font-size: 0.68rem;
+  font-size: 0.62rem;
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: #94a3b8;
 }
 
 .stage-value {
-  font-size: 0.76rem;
+  font-size: 0.7rem;
   font-weight: 600;
-  color: #e2e8f0;
+  color: #f1f5f9;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-/* Botón hombre muerto blindado contra gestos del navegador móvil */
+/* Zona inferior ergonómica de pulgar */
 .thumb-dock {
   background-color: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   border-radius: 0.75rem;
-  padding: 0.65rem;
+  padding: 0.55rem;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.thumb-dock button {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
 
 .arm-diagnostic-banner {
-  background-color: #0f172a;
+  background-color: #0b1120;
   border-left: 3px solid var(--accent-amber);
   color: #fde68a;
-  padding: 0.35rem 0.6rem;
+  padding: 0.25rem 0.5rem;
   border-radius: 0.35rem;
-  margin-bottom: 0.5rem;
-  font-weight: 500;
+  margin-bottom: 0.45rem;
+  font-size: 0.76rem;
+  font-weight: 600;
 }
 
 .arm-diagnostic-banner.is-ready {
@@ -149,22 +239,39 @@
   color: #a5f3fc;
 }
 
+.quick-actions-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 0.4rem;
+}
+
+.quick-btn {
+  min-height: 36px;
+  font-size: 0.78rem;
+  padding: 0.25rem 0.35rem;
+  white-space: nowrap;
+}
+
+.main-hold-row {
+  display: flex;
+  gap: 0.55rem;
+  align-items: stretch;
+}
+
 .deadman-btn {
-  touch-action: none;
-  user-select: none;
-  -webkit-user-select: none;
-  -webkit-touch-callout: none;
-  min-height: 58px;
-  border: 2px solid var(--accent-amber);
-  background: rgba(245, 158, 11, 0.12);
-  color: #fef3c7;
-  border-radius: 0.65rem;
-  transition: transform 80ms ease, box-shadow 120ms ease, background-color 120ms ease;
+  flex: 0 0 64%;
+  min-height: 66px;
+  border: 2px solid #475569;
+  background: rgba(148, 163, 184, 0.1);
+  color: #e2e8f0;
+  border-radius: 0.7rem;
+  padding: 0.4rem 0.55rem;
+  transition: transform 80ms ease, box-shadow 120ms ease, background-color 120ms ease, border-color 120ms ease;
 }
 
 .deadman-btn.is-held-local {
   border-color: var(--accent-amber);
-  background: linear-gradient(135deg, rgba(245, 158, 11, 0.35), rgba(217, 119, 6, 0.5));
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.38), rgba(217, 119, 6, 0.58));
   color: #ffffff;
   box-shadow: 0 0 0 0.22rem rgba(245, 158, 11, 0.35);
   transform: scale(0.99);
@@ -172,19 +279,19 @@
 
 .deadman-btn.is-held-remote {
   border-color: var(--accent-emerald);
-  background: linear-gradient(135deg, rgba(16, 185, 129, 0.4), rgba(5, 150, 105, 0.65));
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.42), rgba(5, 150, 105, 0.68));
   color: #ffffff;
   box-shadow: 0 0 0 0.25rem rgba(16, 185, 129, 0.45);
   transform: scale(0.99);
 }
 
 .stop-btn {
-  min-height: 58px;
-  min-width: 96px;
+  flex: 1 1 36%;
+  min-height: 66px;
   background-color: var(--accent-red);
   border-color: var(--accent-red);
-  border-radius: 0.65rem;
-  line-height: 1.1;
+  border-radius: 0.7rem;
+  line-height: 1.08;
   box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.3);
 }
 
@@ -201,8 +308,8 @@
 }
 
 .cockpit-tabs .nav-link {
-  font-size: 0.82rem;
-  padding: 0.4rem 0.5rem;
+  font-size: 0.78rem;
+  padding: 0.38rem 0.45rem;
   color: #94a3b8;
   border-radius: 0.5rem;
 }
@@ -210,6 +317,19 @@
 .cockpit-tabs .nav-link.active {
   background-color: #0e7490;
   color: #ffffff;
+}
+
+.cockpit-drawer,
+.mechanisms-sheet {
+  background-color: var(--bg-canvas);
+  color: #f1f5f9;
+}
+
+.mechanisms-sheet {
+  height: auto;
+  max-height: 75dvh;
+  border-top: 1px solid var(--border-subtle);
+  border-radius: 1rem 1rem 0 0;
 }
 
 .ws-diag-card {
@@ -238,7 +358,7 @@
 }
 
 .console-log {
-  height: 210px;
+  height: 190px;
   overflow-y: auto;
   background-color: #060a14;
   border: 1px solid var(--border-subtle);
@@ -263,27 +383,104 @@ select:focus-visible {
   outline-offset: 2px;
 }
 
-/* En móvil, fijar la barra ergonómica de pulgar en la parte inferior */
+/* Cabina móvil exacta 100dvh, cero scroll al operar (< 992px) */
 @media (max-width: 991.98px) {
+  .cockpit-shell {
+    height: 100dvh;
+    max-height: 100dvh;
+    overflow: hidden;
+    padding-top: env(safe-area-inset-top);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
   .cockpit-main {
-    padding-bottom: 195px;
+    min-height: 0;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
   }
 
-  .cockpit-footer {
-    margin-bottom: 185px;
+  .cockpit-row {
+    flex: 1 1 auto;
+    min-height: 0;
+    margin: 0;
   }
 
+  .cockpit-primary-col {
+    height: 100%;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 0.4rem;
+    padding-left: 0;
+    padding-right: 0;
+  }
+
+  .visualizer-card {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .visualizer-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+  }
+
+  .canvas-wrapper {
+    height: 100%;
+    max-height: min(220px, 30dvh);
+  }
+
+  #sensor-canvas {
+    width: auto;
+    max-width: 100%;
+    height: 100%;
+    max-height: min(220px, 30dvh);
+    aspect-ratio: 680 / 250;
+  }
+
+  .telemetry-band,
   .thumb-dock {
-    position: fixed;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    z-index: 1040;
-    border-radius: 0.9rem 0.9rem 0 0;
-    border-bottom: none;
-    background-color: rgba(17, 24, 39, 0.97);
-    backdrop-filter: blur(10px);
-    padding-bottom: calc(0.65rem + env(safe-area-inset-bottom));
-    box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.55);
+    flex-shrink: 0;
+  }
+
+  .deadman-btn {
+    min-height: 64px;
+  }
+
+  .stop-btn {
+    min-height: 64px;
+  }
+
+  #deadman-label {
+    font-size: 0.88rem;
+  }
+
+  #deadman-sublabel {
+    font-size: 0.7rem;
+  }
+}
+
+/* Escritorio (>= 992px): dashboard equilibrado de 2 columnas */
+@media (min-width: 992px) {
+  .cockpit-primary-col {
+    display: flex;
+    flex-direction: column;
+    gap: 0.9rem;
+  }
+
+  .cockpit-drawer {
+    width: 100% !important;
+    background: transparent;
+  }
+
+  #tab-pane-mechanisms.d-lg-block:not(.show) {
+    display: none !important;
   }
 }

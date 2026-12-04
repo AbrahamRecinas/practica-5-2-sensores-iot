@@ -221,7 +221,7 @@ function initApp() {
           ui.appendLog("warn", `No armó: ${evt.diagnostic || (evt.missing || []).join(", ")}.`);
           break;
         case "armed":
-          vibrateFeedback(25);
+          vibrateFeedback(20);
           ui.appendLog("success", `Habilitación activa (${evt.state} · ${evt.controlMode}).`);
           break;
         case "disarmed":
@@ -437,7 +437,7 @@ function initApp() {
       return;
     }
     sensorManager.desactivar();
-    if (ui.el.btnSensorsToggle) ui.el.btnSensorsToggle.textContent = "Activar Sensores";
+    if (ui.el.btnSensorsToggle) ui.el.btnSensorsToggle.textContent = "Sensores";
     simulatorEnabled = true;
     if (ui.el.btnSimEnable) ui.el.btnSimEnable.textContent = "Detener flujo simulado";
     ui.updateSensorsBadge("simulated", "Simulación local");
@@ -605,26 +605,30 @@ function initApp() {
   // ====================================================================
   // Eventos UI y blindaje táctil del botón mantenido
   // ====================================================================
-  ui.el.btnQuickConnection?.addEventListener("click", () => {
-    ui.openTab(ui.el.tabBtnConnection);
-  });
-
   ui.el.btnSensorsToggle?.addEventListener("click", async () => {
     if (sensorManager.isActive()) {
       sensorManager.desactivar();
       controller.detener({ emergency: true, stopSensors: true, reason: "SENSORS_DEACTIVATED" });
-      ui.el.btnSensorsToggle.textContent = "Activar Sensores";
+      ui.el.btnSensorsToggle.textContent = "Sensores";
       return;
     }
 
     stopDesktopSimulator({ silent: true });
     const res = await sensorManager.activar();
     if (res.ok) {
-      ui.el.btnSensorsToggle.textContent = "Desactivar Sensores";
+      ui.el.btnSensorsToggle.textContent = "Sensores ON";
       controller.iniciar();
     } else if (res.reason === "API_UNSUPPORTED" || res.reason === "INSECURE_CONTEXT") {
-      ui.openTab(ui.el.tabBtnSettings);
+      if (window.innerWidth < 992) {
+        ui.openOffcanvas(ui.el.cockpitDrawer);
+      } else {
+        ui.openTab(ui.el.tabBtnSimulator);
+      }
     }
+  });
+
+  ui.el.btnOpenMechanisms?.addEventListener("click", () => {
+    ui.openMechanisms(window.innerWidth < 992);
   });
 
   ui.el.btnCalibrate?.addEventListener("click", () => {
@@ -859,6 +863,7 @@ function initApp() {
       stabilityMs,
       shakePulseMs: shakeConfig.pulseMs,
     });
+    ui.syncThresholdLabels(orientationConfig, shakeConfig, controllerConfig);
     renderVisualizerFrame();
   }
 
@@ -873,7 +878,10 @@ function initApp() {
     ui.el.cfgInvertBeta,
     ui.el.cfgInvertGamma,
     ui.el.cfgInvertAlpha,
-  ].forEach((input) => input?.addEventListener("change", syncThresholdsFromInputs));
+  ].forEach((input) => {
+    input?.addEventListener("input", syncThresholdsFromInputs);
+    input?.addEventListener("change", syncThresholdsFromInputs);
+  });
 
   ui.el.btnResetThresholds?.addEventListener("click", () => {
     orientationConfig = { ...APP_CONFIG.orientationDefaults };
@@ -892,12 +900,14 @@ function initApp() {
     if (ui.el.cfgInvertAlpha) ui.el.cfgInvertAlpha.checked = false;
 
     controller.setConfig(controllerConfig);
+    ui.syncThresholdLabels(orientationConfig, shakeConfig, controllerConfig);
     renderVisualizerFrame();
     ui.appendLog("info", "Umbrales y ejes restablecidos.");
   });
 
   ui.el.btnClearConsole?.addEventListener("click", () => ui.clearLog());
 
+  ui.syncThresholdLabels(orientationConfig, shakeConfig, controllerConfig);
   updateSimulatorLabels();
   renderVisualizerFrame();
   verifyHealth();

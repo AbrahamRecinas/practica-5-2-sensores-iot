@@ -17,10 +17,21 @@ const MAPPING_TABLE_ROWS = Object.freeze([
   { signal: "Neutral / conflicto / fallo", condition: "Zona muerta o desarme", code: "12", action: "Detener (prioridad)" },
 ]);
 
+function setDotPill(el, text, stateClass) {
+  if (!el) return;
+  const textEl = el.querySelector(".pill-text");
+  if (textEl) {
+    textEl.textContent = text;
+  } else {
+    el.textContent = text;
+  }
+  el.className = `status-dot-pill ${stateClass}`;
+}
+
 function setBadge(el, text, variant) {
   if (!el) return;
   el.textContent = text;
-  el.className = `badge status-pill bg-${variant}`;
+  el.className = `badge state-chip ms-auto bg-${variant}`;
 }
 
 function formatDeg(val) {
@@ -50,12 +61,16 @@ export function createUi() {
     badgeGravity: document.getElementById("badge-gravity"),
     badgeScreenAngle: document.getElementById("badge-screen-angle"),
 
-    btnQuickConnection: document.getElementById("btn-quick-connection"),
+    cockpitDrawer: document.getElementById("cockpit-drawer"),
+    mechanismsSheet: document.getElementById("mechanisms-sheet"),
+    tabBtnMechanisms: document.getElementById("tab-btn-mechanisms"),
     tabBtnConnection: document.getElementById("tab-btn-connection"),
     tabBtnSettings: document.getElementById("tab-btn-settings"),
+    tabBtnSimulator: document.getElementById("tab-btn-simulator"),
 
     btnSensorsToggle: document.getElementById("btn-sensors-toggle"),
     btnCalibrate: document.getElementById("btn-calibrate"),
+    btnOpenMechanisms: document.getElementById("btn-open-mechanisms"),
     btnModeLocal: document.getElementById("btn-mode-local"),
     btnModeRemote: document.getElementById("btn-mode-remote"),
     btnDeadman: document.getElementById("btn-deadman"),
@@ -68,6 +83,10 @@ export function createUi() {
     phone3dModel: document.getElementById("phone-3d-model"),
     canvas: document.getElementById("sensor-canvas"),
     gimbalWarning: document.getElementById("gimbal-warning"),
+
+    miniReadoutTilt: document.getElementById("mini-readout-tilt"),
+    miniReadoutAlpha: document.getElementById("mini-readout-alpha"),
+    miniReadoutZ: document.getElementById("mini-readout-z"),
 
     valAlpha: document.getElementById("val-alpha"),
     valBeta: document.getElementById("val-beta"),
@@ -83,7 +102,9 @@ export function createUi() {
     stageWss: document.getElementById("stage-wss"),
 
     tactileContainer: document.getElementById("tactile-controls-container"),
+    tactileDesktopContainer: document.getElementById("tactile-controls-desktop"),
     catalogSourceBadge: document.getElementById("catalog-source-badge"),
+    catalogSourceBadgeDesktop: document.getElementById("catalog-source-badge-desktop"),
 
     loginForm: document.getElementById("login-form"),
     inputEmail: document.getElementById("input-email"),
@@ -122,6 +143,13 @@ export function createUi() {
     cfgShakeThreshold: document.getElementById("cfg-shake-threshold"),
     cfgShakeCooldown: document.getElementById("cfg-shake-cooldown"),
     cfgShakePulse: document.getElementById("cfg-shake-pulse"),
+    lblTractionDz: document.getElementById("lbl-traction-dz"),
+    lblCabinDz: document.getElementById("lbl-cabin-dz"),
+    lblHysteresis: document.getElementById("lbl-hysteresis"),
+    lblStabilityMs: document.getElementById("lbl-stability-ms"),
+    lblShakeThreshold: document.getElementById("lbl-shake-threshold"),
+    lblShakePulse: document.getElementById("lbl-shake-pulse"),
+    lblShakeCooldown: document.getElementById("lbl-shake-cooldown"),
     cfgInvertBeta: document.getElementById("cfg-invert-beta"),
     cfgInvertGamma: document.getElementById("cfg-invert-gamma"),
     cfgInvertAlpha: document.getElementById("cfg-invert-alpha"),
@@ -139,7 +167,31 @@ export function createUi() {
     } else {
       tabButtonEl.click();
     }
-    tabButtonEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+
+  function openOffcanvas(offcanvasEl) {
+    if (!offcanvasEl || typeof window === "undefined") return;
+    if (window.bootstrap?.Offcanvas) {
+      window.bootstrap.Offcanvas.getOrCreateInstance(offcanvasEl).show();
+    }
+  }
+
+  function openMechanisms(isMobileViewport) {
+    if (isMobileViewport) {
+      openOffcanvas(el.mechanismsSheet);
+    } else {
+      openTab(el.tabBtnMechanisms);
+    }
+  }
+
+  function syncThresholdLabels(oriCfg, shakeCfg, ctrlCfg) {
+    if (el.lblTractionDz) el.lblTractionDz.textContent = `${oriCfg.tractionDeadzoneDeg}°`;
+    if (el.lblCabinDz) el.lblCabinDz.textContent = `${oriCfg.cabinDeadzoneDeg}°`;
+    if (el.lblHysteresis) el.lblHysteresis.textContent = `${oriCfg.hysteresisDeg}°`;
+    if (el.lblStabilityMs) el.lblStabilityMs.textContent = `${ctrlCfg.stabilityMs} ms`;
+    if (el.lblShakeThreshold) el.lblShakeThreshold.textContent = `${Number(shakeCfg.thresholdMs2).toFixed(1)} m/s²`;
+    if (el.lblShakePulse) el.lblShakePulse.textContent = `${shakeCfg.pulseMs} ms`;
+    if (el.lblShakeCooldown) el.lblShakeCooldown.textContent = `${shakeCfg.cooldownMs} ms`;
   }
 
   function renderMappingTable() {
@@ -191,30 +243,30 @@ export function createUi() {
 
   function updateSensorsBadge(status, detail = "") {
     const map = {
-      inactive: ["Sensores: Inactivos", "secondary"],
-      listening: ["Sensores: Esperando", "info"],
-      active: ["Sensores: Activos", "success"],
-      simulated: ["Sensores: Simulado", "info"],
-      stale: ["Sensores: Pausados", "warning"],
-      no_hardware: ["Sensores: Sin HW", "warning"],
-      denied: ["Sensores: Sin permiso", "danger"],
-      insecure: ["Sensores: Requiere HTTPS", "danger"],
-      unsupported: ["Sensores: No soportados", "warning"],
+      inactive: ["Sensores", "is-off"],
+      listening: ["Sensores...", "is-info"],
+      active: ["Sensores OK", "is-ok"],
+      simulated: ["Simulado", "is-info"],
+      stale: ["Pausados", "is-warn"],
+      no_hardware: ["Sin HW", "is-warn"],
+      denied: ["Sin permiso", "is-err"],
+      insecure: ["Sin HTTPS", "is-err"],
+      unsupported: ["No soportado", "is-warn"],
     };
-    const [label, variant] = map[status] || [`Sensores: ${detail || status}`, "secondary"];
-    setBadge(el.badgeSensors, label, variant);
+    const [label, cls] = map[status] || [detail || status, "is-off"];
+    setDotPill(el.badgeSensors, label, cls);
   }
 
   function updateWsBadge(status, detail = "", diagnostics = null) {
     const map = {
-      disconnected: ["WSS: Desconectado", "secondary"],
-      connecting: ["WSS: Conectando...", "info"],
-      connected: ["WSS: Conectado", "success"],
-      reconnecting: [`WSS: ${detail || "Reconectando"}`, "warning"],
-      error: [`WSS: ${detail || "Error"}`, "danger"],
+      disconnected: ["WSS", "is-off"],
+      connecting: ["WSS...", "is-info"],
+      connected: ["WSS OK", "is-ok"],
+      reconnecting: ["WSS Reint.", "is-warn"],
+      error: ["WSS Error", "is-err"],
     };
-    const [label, variant] = map[status] || ["WSS: Desconocido", "secondary"];
-    setBadge(el.badgeWs, label, variant);
+    const [label, cls] = map[status] || ["WSS", "is-off"];
+    setDotPill(el.badgeWs, label, cls);
 
     if (diagnostics) {
       if (el.wsDiagState) {
@@ -244,17 +296,13 @@ export function createUi() {
   }
 
   function updateHealthBadges({ apiOnline, rdsStatus, latencyMs = null }) {
-    setBadge(
-      el.badgeApi,
-      apiOnline ? "API: Online" : "API: Offline",
-      apiOnline ? "success" : "danger"
-    );
+    setDotPill(el.badgeApi, apiOnline ? "API OK" : "API Off", apiOnline ? "is-ok" : "is-err");
 
     if (rdsStatus === "online") {
-      const lat = latencyMs !== null ? ` (${latencyMs} ms)` : "";
-      setBadge(el.badgeRds, `RDS: Online${lat}`, "success");
+      const lat = latencyMs !== null ? ` ${latencyMs}ms` : "";
+      setDotPill(el.badgeRds, `RDS OK${lat}`, "is-ok");
     } else {
-      setBadge(el.badgeRds, "RDS: Sin verificar", "secondary");
+      setDotPill(el.badgeRds, "RDS: Sin verificar", "is-off");
     }
   }
 
@@ -268,11 +316,7 @@ export function createUi() {
       ERROR: "danger",
     };
     const variant = variantMap[ctrlState.state] || "secondary";
-    setBadge(
-      el.badgeControllerState,
-      `${ctrlState.state} · ${ctrlState.controlMode}`,
-      variant
-    );
+    setBadge(el.badgeControllerState, `${ctrlState.state}`, variant);
 
     if (el.btnModeLocal && el.btnModeRemote) {
       el.btnModeLocal.classList.toggle("active", ctrlState.controlMode === "LOCAL");
@@ -293,13 +337,13 @@ export function createUi() {
         el.deadmanSublabel.textContent = "Suelta para enviar 12 · DETENER";
       } else if (ctrlState.deadmanHeld && ctrlState.controlMode === "LOCAL") {
         el.deadmanLabel.textContent = "LOCAL ACTIVO · MUEVE EL TELÉFONO";
-        el.deadmanSublabel.textContent = "Simulación sin red · suelta para 12 · DETENER";
+        el.deadmanSublabel.textContent = "Sin red · suelta para 12 · DETENER";
       } else {
-        el.deadmanLabel.textContent = "MANTÉN PRESIONADO PARA OPERAR";
+        el.deadmanLabel.textContent = "MANTENER PARA MOVER";
         el.deadmanSublabel.textContent =
           ctrlState.controlMode === "LOCAL"
-            ? "Modo LOCAL (sin WSS) · requiere postura neutral"
-            : "Modo REAL · requiere sesión, WSS y neutral";
+            ? "Modo LOCAL · postura neutral"
+            : "Modo REAL · sesión + WSS + neutral";
       }
     }
 
@@ -321,7 +365,7 @@ export function createUi() {
       el.calibrationSummary.textContent = "Neutral: sin calibrar";
       return;
     }
-    const prefix = isAuto ? "Calibración automática · pulsa Calibrar" : "Calibrado";
+    const prefix = isAuto ? "Auto · pulsa Calibrar" : "Calibrado";
     el.calibrationSummary.textContent =
       `${prefix} (β0:${calibration.beta0.toFixed(0)}° γ0:${calibration.gamma0.toFixed(0)}°)`;
   }
@@ -337,6 +381,17 @@ export function createUi() {
   }) {
     const raw = orientationResult?.telemetry?.raw;
     const filtered = orientationResult?.telemetry?.filtered;
+    const azW = shakeResult?.telemetry?.azWorld;
+
+    if (el.miniReadoutTilt) {
+      el.miniReadoutTilt.textContent = `β:${formatDeg(filtered?.beta)} γ:${formatDeg(filtered?.gamma)}`;
+    }
+    if (el.miniReadoutAlpha) {
+      el.miniReadoutAlpha.textContent = `Δα:${formatDeg(filtered?.alpha)}`;
+    }
+    if (el.miniReadoutZ) {
+      el.miniReadoutZ.textContent = `Z:${formatAccel(azW)} m/s²`;
+    }
 
     if (el.valAlpha) {
       el.valAlpha.textContent = `${formatDeg(raw?.alpha)} / ${formatDeg(filtered?.alpha)}`;
@@ -352,7 +407,6 @@ export function createUi() {
       el.valAccelXy.textContent = `${formatAccel(linearAccel?.x)} / ${formatAccel(linearAccel?.y)} m/s²`;
     }
     if (el.valAccelZ) {
-      const azW = shakeResult?.telemetry?.azWorld;
       el.valAccelZ.textContent = `${formatAccel(linearAccel?.z)} / ${formatAccel(azW)} m/s²`;
     }
     if (el.valShakePhase) {
@@ -361,7 +415,6 @@ export function createUi() {
       el.valShakePhase.textContent = `${phase} / ${axis}`;
     }
 
-    // Animar el teléfono 3D en cabecera de tarjeta
     if (el.phone3dModel && filtered) {
       const rx = Math.max(-45, Math.min(45, -(filtered.beta || 0)));
       const ry = Math.max(-45, Math.min(45, filtered.gamma || 0));
@@ -382,10 +435,10 @@ export function createUi() {
     if (el.badgeGravity) {
       el.badgeGravity.textContent = srcText;
       el.badgeGravity.className = gravityReliable
-        ? "badge status-pill bg-success"
+        ? "badge pill-mini bg-success"
         : accelSource === "unavailable"
-        ? "badge status-pill bg-secondary"
-        : "badge status-pill bg-warning text-dark";
+        ? "badge pill-mini bg-secondary"
+        : "badge pill-mini bg-warning text-dark";
     }
     if (el.accelSourceLabel) {
       el.accelSourceLabel.textContent = `Fuente: ${srcText}`;
@@ -408,18 +461,8 @@ export function createUi() {
     if (wssText !== undefined && el.stageWss) el.stageWss.textContent = wssText;
   }
 
-  function renderTactileButtons(catalogList, userRole, onClickCode) {
-    if (!el.tactileContainer) return;
-    const auxCodes = new Set(APP_CONFIG.tactileAuxiliaryCodes);
-    const entries = (Array.isArray(catalogList) ? catalogList : [])
-      .filter((item) => {
-        const cf = Number(item?.codigo_fisico ?? item?.codigo);
-        const isBase = item?.duracion_ms === null || item?.duracion_ms === undefined || Number(item.duracion_ms) <= 0;
-        return auxCodes.has(cf) && isBase;
-      })
-      .sort((a, b) => Number(a.codigo_fisico ?? a.codigo) - Number(b.codigo_fisico ?? b.codigo));
-
-    const buttons = entries.map((item) => {
+  function buildTactileButtonElements(entries, userRole, onClickCode) {
+    return entries.map((item) => {
       const cf = Number(item.codigo_fisico ?? item.codigo);
       const active = item.activo !== false && item.activo !== 0;
       const capActive = item.capacidad_activa !== false && item.capacidad_activa !== 0;
@@ -441,8 +484,24 @@ export function createUi() {
       btn.addEventListener("click", () => onClickCode(cf));
       return btn;
     });
+  }
 
-    el.tactileContainer.replaceChildren(...buttons);
+  function renderTactileButtons(catalogList, userRole, onClickCode) {
+    const auxCodes = new Set(APP_CONFIG.tactileAuxiliaryCodes);
+    const entries = (Array.isArray(catalogList) ? catalogList : [])
+      .filter((item) => {
+        const cf = Number(item?.codigo_fisico ?? item?.codigo);
+        const isBase = item?.duracion_ms === null || item?.duracion_ms === undefined || Number(item.duracion_ms) <= 0;
+        return auxCodes.has(cf) && isBase;
+      })
+      .sort((a, b) => Number(a.codigo_fisico ?? a.codigo) - Number(b.codigo_fisico ?? b.codigo));
+
+    if (el.tactileContainer) {
+      el.tactileContainer.replaceChildren(...buildTactileButtonElements(entries, userRole, onClickCode));
+    }
+    if (el.tactileDesktopContainer) {
+      el.tactileDesktopContainer.replaceChildren(...buildTactileButtonElements(entries, userRole, onClickCode));
+    }
   }
 
   function updateSessionUi({ user, catalogSource }) {
@@ -456,10 +515,16 @@ export function createUi() {
       }
     }
     if (el.btnLogout) el.btnLogout.disabled = !user;
+
+    const badgeText = catalogSource || "Catálogo base";
+    const badgeCls = catalogSource === "Catálogo AWS" ? "badge bg-success" : "badge bg-secondary";
     if (el.catalogSourceBadge) {
-      el.catalogSourceBadge.textContent = catalogSource || "Catálogo base";
-      el.catalogSourceBadge.className =
-        catalogSource === "Catálogo AWS" ? "badge bg-success" : "badge bg-secondary";
+      el.catalogSourceBadge.textContent = badgeText;
+      el.catalogSourceBadge.className = badgeCls;
+    }
+    if (el.catalogSourceBadgeDesktop) {
+      el.catalogSourceBadgeDesktop.textContent = badgeText;
+      el.catalogSourceBadgeDesktop.className = badgeCls;
     }
   }
 
@@ -489,8 +554,8 @@ export function createUi() {
 
     // 1. Diana de inclinación (Beta / Gamma)
     const tiltCx = 160;
-    const tiltCy = 132;
-    const tiltRadius = 92;
+    const tiltCy = 128;
+    const tiltRadius = 88;
     const maxDeg = 45;
 
     ctx.strokeStyle = "#1e293b";
@@ -529,20 +594,20 @@ export function createUi() {
     ctx.rotate(((clampedGamma || 0) * Math.PI) / 180);
     ctx.strokeStyle = calibration ? "#94a3b8" : "#475569";
     ctx.lineWidth = 2;
-    ctx.strokeRect(-12, -19, 24, 38);
+    ctx.strokeRect(-11, -18, 22, 36);
     ctx.restore();
 
     ctx.fillStyle = "#cbd5e1";
     ctx.font = "12px sans-serif";
     ctx.textAlign = "center";
-    ctx.fillText("Inclinación β / γ", tiltCx, 22);
+    ctx.fillText("Inclinación β / γ", tiltCx, 20);
     ctx.fillStyle = "#94a3b8";
-    ctx.fillText(`Zona muerta: ±${tractionDz}°`, tiltCx, 246);
+    ctx.fillText(`ZM ±${tractionDz}°`, tiltCx, 238);
 
     // 2. Brújula relativa Alpha
     const compCx = 410;
-    const compCy = 132;
-    const compRadius = 82;
+    const compCy = 128;
+    const compRadius = 80;
 
     ctx.strokeStyle = "#1e293b";
     ctx.lineWidth = 2;
@@ -575,29 +640,29 @@ export function createUi() {
     ctx.fill();
 
     ctx.fillStyle = "#cbd5e1";
-    ctx.fillText("Brújula relativa Δα", compCx, 22);
+    ctx.fillText("Brújula Δα", compCx, 20);
     ctx.fillStyle = "#94a3b8";
-    ctx.fillText(`Δα: ${(filtered.alpha || 0).toFixed(1)}° (±${cabinDz}°)`, compCx, 246);
+    ctx.fillText(`ZM ±${cabinDz}°`, compCx, 238);
 
-    // 3. Barra de aceleración Z mundo
+    // 3. Barra lateral vertical Z
     const barX = 585;
-    const barTop = 42;
-    const barHeight = 180;
+    const barTop = 38;
+    const barHeight = 176;
     const barMid = barTop + barHeight / 2;
     const maxAccel = Math.max(10, shakeThr * 2);
 
     ctx.strokeStyle = "#334155";
     ctx.lineWidth = 2;
-    ctx.strokeRect(barX - 18, barTop, 36, barHeight);
+    ctx.strokeRect(barX - 17, barTop, 34, barHeight);
 
     const thrOffset = (shakeThr / maxAccel) * (barHeight / 2);
     ctx.strokeStyle = "#f59e0b";
     ctx.setLineDash([4, 3]);
     ctx.beginPath();
-    ctx.moveTo(barX - 24, barMid - thrOffset);
-    ctx.lineTo(barX + 24, barMid - thrOffset);
-    ctx.moveTo(barX - 24, barMid + thrOffset);
-    ctx.lineTo(barX + 24, barMid + thrOffset);
+    ctx.moveTo(barX - 23, barMid - thrOffset);
+    ctx.lineTo(barX + 23, barMid - thrOffset);
+    ctx.moveTo(barX - 23, barMid + thrOffset);
+    ctx.lineTo(barX + 23, barMid + thrOffset);
     ctx.stroke();
     ctx.setLineDash([]);
 
@@ -607,25 +672,28 @@ export function createUi() {
 
     ctx.fillStyle = Math.abs(azW) >= shakeThr ? "#06b6d4" : "#64748b";
     if (fillH >= 0) {
-      ctx.fillRect(barX - 12, barMid - fillH, 24, fillH);
+      ctx.fillRect(barX - 11, barMid - fillH, 22, fillH);
     } else {
-      ctx.fillRect(barX - 12, barMid, 24, -fillH);
+      ctx.fillRect(barX - 11, barMid, 22, -fillH);
     }
 
     ctx.fillStyle = "#cbd5e1";
-    ctx.fillText("Sacudida Z", barX, 22);
+    ctx.fillText("Sacudida Z", barX, 20);
     ctx.fillStyle = "#94a3b8";
-    ctx.fillText(`${azW.toFixed(1)} m/s²`, barX, 246);
+    ctx.fillText(`${azW.toFixed(1)} m/s²`, barX, 238);
 
     if (controllerState?.activeShakePulse) {
       ctx.fillStyle = "#06b6d4";
-      ctx.fillText(`PULSO ${controllerState.activeShakePulse.physicalCode}`, barX, 36);
+      ctx.fillText(`PULSO ${controllerState.activeShakePulse.physicalCode}`, barX, 32);
     }
   }
 
   return {
     el,
     openTab,
+    openOffcanvas,
+    openMechanisms,
+    syncThresholdLabels,
     renderMappingTable,
     appendLog,
     clearLog,

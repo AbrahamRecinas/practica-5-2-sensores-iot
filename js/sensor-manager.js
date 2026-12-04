@@ -312,8 +312,11 @@ export function createSensorManager({
 
     desktopTimer = setTimeout(() => {
       if (!active || receivedAnyValidSample) return;
-      log("warn", "Sin hardware de sensores detectado (abre en HTTPS móvil o usa Simulador local).");
-      emitStatus("no_hardware", "Sin hardware de sensores · usa Simulador", {
+      log(
+        "warn",
+        "Sin lecturas de sensores físicos. En Android revisa «Sensores de movimiento» en Chrome o desactiva Escudos en Brave; en iOS acepta permisos; en escritorio usa Simulador local."
+      );
+      emitStatus("no_hardware", "Sin lecturas · revisa permisos o usa Simulador", {
         desktopFallbackSuggested: true,
       });
     }, desktopDetectMs);
@@ -342,7 +345,7 @@ export function createSensorManager({
     }
 
     if (!window.isSecureContext) {
-      const msg = "Sensores bloqueados: abre la aplicación en HTTPS (contexto seguro).";
+      const msg = "Sensores bloqueados: abre la aplicación en HTTPS (obligatorio en Android e iOS).";
       log("error", msg);
       emitStatus("insecure", msg, { desktopFallbackSuggested: true });
       return { ok: false, reason: "INSECURE_CONTEXT", message: msg };
@@ -352,13 +355,14 @@ export function createSensorManager({
     const hasMotion = typeof window.DeviceMotionEvent !== "undefined";
 
     if (!hasOrientation && !hasMotion) {
-      const msg = "Este navegador/dispositivo no soporta DeviceOrientation/DeviceMotion.";
+      const msg =
+        "Este navegador no expone sensores inerciales. Abre en navegador móvil HTTPS (Android/iOS) o usa Simulador local.";
       log("warn", msg);
       emitStatus("unsupported", msg, { desktopFallbackSuggested: true });
       return { ok: false, reason: "API_UNSUPPORTED", message: msg };
     }
 
-    // Solicitar permisos iOS de forma inmediata en el gesto de usuario (sin awaits previos)
+    // Solicitar permisos cuando existan (iOS 13+) de forma inmediata en el gesto de usuario
     const oriPermFn =
       hasOrientation && typeof window.DeviceOrientationEvent.requestPermission === "function"
         ? () => window.DeviceOrientationEvent.requestPermission()
@@ -375,13 +379,16 @@ export function createSensorManager({
           motPermFn ? motPermFn() : Promise.resolve("granted"),
         ]);
         if (results.some((r) => r !== "granted")) {
-          const msg = "Sin permiso de sensores: acepta el acceso en Ajustes/Safari iOS.";
+          const msg =
+            "Permiso de sensores denegado. En iOS habilítalo en Safari/Ajustes; en Android activa «Sensores de movimiento» en Chrome o desactiva Escudos en Brave.";
           log("error", msg);
           emitStatus("denied", msg);
           return { ok: false, reason: "PERMISSION_DENIED", message: msg };
         }
       } catch (err) {
-        const msg = err?.message || "Permiso de sensores rechazado en iOS.";
+        const msg =
+          err?.message ||
+          "No se obtuvo permiso de sensores. Verifica HTTPS, «Sensores de movimiento» (Android Chrome/Brave) o permisos en iOS.";
         log("error", msg);
         emitStatus("denied", msg);
         return { ok: false, reason: "PERMISSION_ERROR", message: msg };
