@@ -109,7 +109,8 @@ export function createUi() {
     loginForm: document.getElementById("login-form"),
     inputEmail: document.getElementById("input-email"),
     inputPassword: document.getElementById("input-password"),
-    inputVehicleId: document.getElementById("input-vehicle-id"),
+    selectVehicle: document.getElementById("select-vehicle"),
+    headerVehicleBadge: document.getElementById("header-vehicle-badge"),
     inputWsPath: document.getElementById("input-ws-path"),
     btnLogin: document.getElementById("btn-login"),
     btnLogout: document.getElementById("btn-logout"),
@@ -504,6 +505,41 @@ export function createUi() {
     }
   }
 
+  function renderVehicleOptions(vehicles = [], selectedId = 1) {
+    if (!el.selectVehicle) return;
+    if (!Array.isArray(vehicles) || vehicles.length === 0) {
+      const opt = document.createElement("option");
+      opt.value = String(selectedId || 1);
+      opt.textContent = `#${selectedId || 1} · Grúa RC IoT (Base local)`;
+      el.selectVehicle.replaceChildren(opt);
+      if (el.headerVehicleBadge) {
+        el.headerVehicleBadge.textContent = `MOD-GRUA-12F · #${selectedId || 1}`;
+      }
+      return;
+    }
+
+    const opts = vehicles.map((v) => {
+      const vid = Number(v.id_vehiculo);
+      const opt = document.createElement("option");
+      opt.value = String(vid);
+      const name = String(v.nombre || `Unidad ${vid}`);
+      const status = v.estado_comercial ? ` · ${v.estado_comercial}` : "";
+      const dev = v.dispositivo_conectado ? " · HW ON" : "";
+      opt.textContent = `#${vid} · ${name}${status}${dev}`;
+      if (vid === Number(selectedId)) {
+        opt.selected = true;
+      }
+      return opt;
+    });
+    el.selectVehicle.replaceChildren(...opts);
+    el.selectVehicle.value = String(selectedId);
+
+    const active = vehicles.find((v) => Number(v.id_vehiculo) === Number(selectedId)) || vehicles[0];
+    if (el.headerVehicleBadge && active) {
+      el.headerVehicleBadge.textContent = `${active.modelo || "MOD-GRUA-12F"} · #${active.id_vehiculo}`;
+    }
+  }
+
   function updateSessionUi({ user, catalogSource }) {
     if (el.sessionUserBadge) {
       if (user) {
@@ -705,6 +741,7 @@ export function createUi() {
     updateTelemetryReadings,
     updateStages,
     renderTactileButtons,
+    renderVehicleOptions,
     updateSessionUi,
     drawVisualizer,
   };

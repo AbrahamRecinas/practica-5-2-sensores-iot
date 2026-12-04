@@ -15,6 +15,32 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * Extrae el JWT de la respuesta real de POST /api/auth/login (esquema TokenResponse),
+ * validando los nombres de campo reales (access_token, ws_token, token) sin asumir secretos.
+ */
+export function extractTokenFromAuthResponse(data) {
+  if (!data || typeof data !== "object") {
+    return { token: null, tokenField: null, refreshToken: null };
+  }
+  const candidates = ["access_token", "ws_token", "token"];
+  let token = null;
+  let tokenField = null;
+  for (const field of candidates) {
+    if (typeof data[field] === "string" && data[field].trim().length > 0) {
+      token = data[field].trim();
+      tokenField = field;
+      break;
+    }
+  }
+  const refreshToken =
+    typeof data.refresh_token === "string" && data.refresh_token.trim().length > 0
+      ? data.refresh_token.trim()
+      : null;
+
+  return { token, tokenField, refreshToken };
+}
+
 export function createApiClient({ baseUrl, timeoutMs = 10000, onAuthExpired = null }) {
   let accessToken = null;
   let refreshToken = null;
@@ -161,11 +187,12 @@ export function createApiClient({ baseUrl, timeoutMs = 10000, onAuthExpired = nu
       auth: false,
       body: { correo: correo.trim(), password },
     });
-    if (!data?.access_token || !data?.usuario) {
+    const extracted = extractTokenFromAuthResponse(data);
+    if (!extracted.token || !data?.usuario) {
       throw new ApiError("TokenResponse incompleto del servidor.", { code: "INVALID_TOKEN_RESPONSE" });
     }
-    setTokens({ access: data.access_token, refresh: data.refresh_token ?? null });
-    return data;
+    setTokens({ access: extracted.token, refresh: extracted.refreshToken });
+    return { ...data, tokenField: extracted.tokenField };
   }
 
   async function refresh() {
@@ -223,6 +250,24 @@ export function createApiClient({ baseUrl, timeoutMs = 10000, onAuthExpired = nu
 
   async function closeGuestSession() {
     return request("/api/invitados/sesiones/cerrar", { method: "POST", auth: true });
+  }
+
+  async function getVehicles() {
+    const data = await request("/api/vehiculos/", { method: "GET", auth: true });
+    const list = Array.isArray(data)
+      ? data
+      : Array.isArray(data?.vehiculos)
+      ? data.vehiculos
+      : Array.isArray(data?.items)
+      ? data.items
+      : Array.isArray(data?.data)
+      ? data.data
+      : null;
+
+    if (!list) {
+      throw new ApiError("Formato inesperado en listado de vehículos.", { code: "INVALID_VEHICLE_LIST" });
+    }
+    return list;
   }
 
   async function getVehicleCommands(vehicleId) {
@@ -295,6 +340,7 @@ export function createApiClient({ baseUrl, timeoutMs = 10000, onAuthExpired = nu
     createGuestSession,
     getCurrentGuestSession,
     closeGuestSession,
+    getVehicles,
     getVehicleCommands,
     getVehicleState,
     sendMovement,

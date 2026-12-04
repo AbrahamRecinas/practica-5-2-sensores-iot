@@ -556,9 +556,14 @@ function initApp() {
     }
   }
 
+  function getSelectedVehicleId() {
+    const raw = ui.el.selectVehicle?.value;
+    const parsed = Number(raw);
+    return Number.isInteger(parsed) && parsed >= 1 ? parsed : (vehicleId || APP_CONFIG.defaultVehicleId);
+  }
+
   function connectWssNow() {
-    const vid = Math.max(1, Number(ui.el.inputVehicleId?.value || APP_CONFIG.defaultVehicleId));
-    vehicleId = vid;
+    vehicleId = getSelectedVehicleId();
     const customPath = ui.el.inputWsPath?.value?.trim() || APP_CONFIG.wsPathTemplate;
     wsClient.connect({
       vehicleId,
@@ -568,8 +573,7 @@ function initApp() {
   }
 
   async function loadVehicleCatalogAndConnectWs() {
-    const vid = Math.max(1, Number(ui.el.inputVehicleId?.value || APP_CONFIG.defaultVehicleId));
-    vehicleId = vid;
+    vehicleId = getSelectedVehicleId();
 
     try {
       const cmds = await apiClient.getVehicleCommands(vehicleId);
@@ -589,15 +593,43 @@ function initApp() {
     connectWssNow();
   }
 
+  async function loadVehiclesAndAutoSelect() {
+    let vehicles = [];
+    try {
+      vehicles = await apiClient.getVehicles();
+    } catch (err) {
+      ui.appendLog("warn", `No se pudo listar /api/vehiculos/: ${err?.message || "Error"}; usando unidad #${vehicleId}.`);
+    }
+
+    if (Array.isArray(vehicles) && vehicles.length > 0) {
+      const preferred =
+        vehicles.length === 1
+          ? vehicles[0]
+          : vehicles.find((v) => Number(v.id_vehiculo) === 1) ||
+            vehicles.find((v) => v.activo !== false && v.activo !== 0) ||
+            vehicles[0];
+      vehicleId = Number(preferred.id_vehiculo);
+      ui.renderVehicleOptions(vehicles, vehicleId);
+      ui.appendLog("info", `Vehículos disponibles: ${vehicles.length}. Seleccionado #${vehicleId} (${preferred.nombre}).`);
+    } else {
+      vehicleId = APP_CONFIG.defaultVehicleId;
+      ui.renderVehicleOptions([], vehicleId);
+    }
+
+    await loadVehicleCatalogAndConnectWs();
+  }
+
   function handleLogoutCleanup() {
     wsClient.disconnect();
     apiClient.clearTokens();
     currentUser = null;
+    vehicleId = APP_CONFIG.defaultVehicleId;
     activeCatalog = [...MOD_GRUA_12F_REFERENCE];
     catalogSource = "Catálogo base";
     controller.setChannels({ authenticated: false, wsOnline: false });
     controller.setCatalog(activeCatalog);
     controller.setUserRole("LOCAL");
+    ui.renderVehicleOptions([], vehicleId);
     ui.renderTactileButtons(activeCatalog, "LOCAL", (cf) => controller.solicitarComandoTactil(cf));
     ui.updateSessionUi({ user: null, catalogSource });
   }
@@ -779,12 +811,34 @@ function initApp() {
       if (ui.el.inputPassword) ui.el.inputPassword.value = "";
       controller.setChannels({ authenticated: true });
       ui.updateSessionUi({ user: currentUser, catalogSource });
-      ui.appendLog("success", `Sesión iniciada como ${currentUser.nombre} (${currentUser.rol}).`);
-      await loadVehicleCatalogAndConnectWs();
+      ui.appendLog(
+        "success",
+        `Login OK · Campo token: '${tokenRes.tokenField}' · Usuario: ${currentUser.nombre} (${currentUser.rol})`
+      );
+      await loadVehiclesAndAutoSelect();
     } catch (err) {
       ui.appendLog("error", `Error de login AWS: ${err?.message || "Credenciales inválidas"}`);
     } finally {
       ui.el.btnLogin.disabled = false;
+    }
+  });
+
+  ui.el.selectVehicle?.addEventListener("change", async () => {
+    const nextId = getSelectedVehicleId();
+    if (nextId === vehicleId) return;
+
+    const st = controller.getState();
+    const wasArmed = st.state === "ARMADO" || st.state === "ENVIANDO" || st.deadmanHeld;
+    controller.detener({ emergency: wasArmed, reason: "VEHICLE_CHANGED" });
+
+    vehicleId = nextId;
+    if (ui.el.headerVehicleBadge) {
+      ui.el.headerVehicleBadge.textContent = `MOD-GRUA-12F · #${vehicleId}`;
+    }
+    ui.appendLog("info", `Vehículo cambiado a #${vehicleId}.`);
+
+    if (apiClient.getAccessToken()) {
+      await loadVehicleCatalogAndConnectWs();
     }
   });
 

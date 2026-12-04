@@ -40,9 +40,44 @@ export function maskWsTokenUrl(rawUrl) {
   return String(rawUrl || "").replace(/([?&]token=)[^&]+/i, "$1***");
 }
 
+/**
+ * Construye la URL WSS final resolviendo {vehicleId} / {id_vehiculo} y adjuntando ?token=<JWT>.
+ */
+export function resolveWsUrl({
+  wsBaseUrl,
+  pathTemplate = "/ws/vehiculo/{vehicleId}",
+  tokenQueryParam = "token",
+  vehicleId,
+  token = null,
+  customPath = null,
+}) {
+  const vid = String(vehicleId);
+  const rawPath = (customPath || pathTemplate || "/ws/vehiculo/{vehicleId}").trim();
+  const hasTokenPlaceholder = rawPath.includes("{token}");
+  let resolvedPath = rawPath.replace(/\{(?:vehicleId|id_vehiculo)\}/g, vid);
+  if (hasTokenPlaceholder) {
+    resolvedPath = resolvedPath.replace(/\{token\}/g, token ? encodeURIComponent(token) : "");
+  }
+
+  const fullUrl =
+    resolvedPath.startsWith("wss://") || resolvedPath.startsWith("ws://")
+      ? resolvedPath
+      : `${wsBaseUrl}${resolvedPath.startsWith("/") ? "" : "/"}${resolvedPath}`;
+
+  if (!fullUrl.startsWith("wss://")) {
+    throw new Error("Solo se permiten conexiones WebSocket cifradas (wss://).");
+  }
+
+  const url = new URL(fullUrl);
+  if (token && tokenQueryParam && !url.searchParams.has(tokenQueryParam)) {
+    url.searchParams.set(tokenQueryParam, token);
+  }
+  return url.toString();
+}
+
 export function createWsClient({
   wsBaseUrl,
-  pathTemplate = "/ws/vehiculo/{id_vehiculo}",
+  pathTemplate = "/ws/vehiculo/{vehicleId}",
   tokenQueryParam = "token",
   heartbeatMs = 25000,
   maxReconnectAttempts = 5,
@@ -101,22 +136,14 @@ export function createWsClient({
   }
 
   function buildWsUrl({ vehicleId, token, customPath }) {
-    const rawPath = (customPath || pathTemplate || "/ws/vehiculo/{id_vehiculo}").trim();
-    const resolvedPath = rawPath.replace("{id_vehiculo}", String(vehicleId));
-    const fullUrl =
-      resolvedPath.startsWith("wss://") || resolvedPath.startsWith("ws://")
-        ? resolvedPath
-        : `${wsBaseUrl}${resolvedPath.startsWith("/") ? "" : "/"}${resolvedPath}`;
-
-    if (!fullUrl.startsWith("wss://")) {
-      throw new Error("Solo se permiten conexiones WebSocket cifradas (wss://).");
-    }
-
-    const url = new URL(fullUrl);
-    if (token && tokenQueryParam && !url.searchParams.has(tokenQueryParam)) {
-      url.searchParams.set(tokenQueryParam, token);
-    }
-    return url.toString();
+    return resolveWsUrl({
+      wsBaseUrl,
+      pathTemplate,
+      tokenQueryParam,
+      vehicleId,
+      token,
+      customPath,
+    });
   }
 
   function clearReconnectTimer() {

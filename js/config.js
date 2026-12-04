@@ -11,7 +11,7 @@ export const APP_CONFIG = Object.freeze({
   // Infraestructura AWS en producción (HTTPS / WSS)
   apiBaseUrl: "https://grua-abraham.duckdns.org",
   wsBaseUrl: "wss://grua-abraham.duckdns.org",
-  wsPathTemplate: "/ws/vehiculo/{id_vehiculo}",
+  wsPathTemplate: "/ws/vehiculo/{vehicleId}",
   wsTokenQueryParam: "token",
 
   defaultVehicleId: 1,

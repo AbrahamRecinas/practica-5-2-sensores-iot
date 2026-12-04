@@ -5,7 +5,8 @@ import {
   CONTROLLER_STATES,
   createCommandController,
 } from "../js/command-controller.js";
-import { describeWsCloseCode, maskWsTokenUrl } from "../js/ws-client.js";
+import { describeWsCloseCode, maskWsTokenUrl, resolveWsUrl } from "../js/ws-client.js";
+import { extractTokenFromAuthResponse } from "../js/api-client.js";
 
 const MOCK_CATALOG = [
   { id_comando: 101, codigo_fisico: 1, nombre: "Avanzar", activo: 1, permitido_invitado: 1 },
@@ -292,4 +293,30 @@ test("utilidades de diagnóstico WSS enmascaran JWT y traducen códigos de cierr
   );
   assert.ok(describeWsCloseCode(4401, "Token JWT requerido").includes("Token JWT"));
   assert.ok(describeWsCloseCode(1006, "").includes("1006"));
+});
+
+test("extractTokenFromAuthResponse y resolveWsUrl extraen token y construyen ruta WSS real", () => {
+  const ext = extractTokenFromAuthResponse({
+    access_token: "jwt.part1.part2",
+    refresh_token: "ref.123",
+    token_type: "bearer",
+  });
+  assert.equal(ext.tokenField, "access_token");
+  assert.equal(ext.token, "jwt.part1.part2");
+  assert.equal(ext.refreshToken, "ref.123");
+
+  const fullUrl = resolveWsUrl({
+    wsBaseUrl: "wss://grua-abraham.duckdns.org",
+    pathTemplate: "/ws/vehiculo/{vehicleId}",
+    vehicleId: 1,
+    token: "abc+123/xyz=",
+  });
+  assert.equal(
+    fullUrl,
+    "wss://grua-abraham.duckdns.org/ws/vehiculo/1?token=abc%2B123%2Fxyz%3D"
+  );
+  assert.equal(
+    maskWsTokenUrl(fullUrl),
+    "wss://grua-abraham.duckdns.org/ws/vehiculo/1?token=***"
+  );
 });

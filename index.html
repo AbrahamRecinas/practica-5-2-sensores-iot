@@ -25,7 +25,10 @@
             <div class="d-flex align-items-center gap-2 min-w-0">
               <span class="cockpit-brand-dot" aria-hidden="true"></span>
               <h1 class="h6 mb-0 fw-bold text-light text-truncate">Sensor Lab · Grúa</h1>
-              <span class="badge bg-dark border border-secondary-subtle text-secondary d-none d-lg-inline">
+              <span
+                id="header-vehicle-badge"
+                class="badge bg-dark border border-secondary-subtle text-secondary d-none d-lg-inline"
+              >
                 MOD-GRUA-12F · #1
               </span>
             </div>
@@ -337,17 +340,19 @@
                             required
                           />
                         </div>
-                        <div class="col-4">
-                          <label for="input-vehicle-id" class="form-label small mb-1">Vehículo</label>
-                          <input id="input-vehicle-id" type="number" min="1" class="form-control form-control-sm tabular-nums" value="1" />
+                        <div class="col-12 col-sm-6">
+                          <label for="select-vehicle" class="form-label small mb-1">Vehículo activo</label>
+                          <select id="select-vehicle" class="form-select form-select-sm tabular-nums" aria-label="Selector de vehículo activo">
+                            <option value="1">#1 · Grúa RC IoT (Base local)</option>
+                          </select>
                         </div>
-                        <div class="col-8">
-                          <label for="input-ws-path" class="form-label small mb-1">Ruta WSS (en memoria)</label>
+                        <div class="col-12 col-sm-6">
+                          <label for="input-ws-path" class="form-label small mb-1">Plantilla WSS (en memoria)</label>
                           <input
                             id="input-ws-path"
                             type="text"
                             class="form-control form-control-sm font-monospace"
-                            value="/ws/vehiculo/{id_vehiculo}"
+                            value="/ws/vehiculo/{vehicleId}"
                           />
                         </div>
                         <div class="col-12 d-flex flex-wrap gap-2 mt-2">
