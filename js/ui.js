@@ -12,8 +12,8 @@ const MAPPING_TABLE_ROWS = Object.freeze([
   { signal: "Inclinación izquierda (γ)", condition: "Δγ <= -10° (250 ms)", code: "8", action: "Diagonal izquierda" },
   { signal: "Rotación horaria (α)", condition: "Δα <= -15° circular", code: "3", action: "Girar derecha" },
   { signal: "Rotación antihoraria (α)", condition: "Δα >= +15° circular", code: "4", action: "Girar izquierda" },
-  { signal: "Sacudida vertical arriba", condition: "Botón ▲ o tirón arriba >= 3 m/s²", code: "5", action: "Alzar pala (500 ms / suelta → 12)" },
-  { signal: "Sacudida vertical abajo", condition: "Botón ▼ o tirón abajo <= -3 m/s²", code: "6", action: "Bajar pala (500 ms / suelta → 12)" },
+  { signal: "Sacudida vertical arriba", condition: "Botón ▲ o tirón arriba >= 2.5 m/s²", code: "5", action: "Alzar pala (500 ms / suelta → 12)" },
+  { signal: "Sacudida vertical abajo", condition: "Botón ▼ o tirón abajo <= -2.5 m/s²", code: "6", action: "Bajar pala (500 ms / suelta → 12)" },
   { signal: "Neutral / conflicto / fallo", condition: "Zona muerta o desarme", code: "12", action: "Detener (prioridad)" },
 ]);
 

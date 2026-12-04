@@ -29,9 +29,10 @@ export function readScreenAngle() {
  * Valida módulo gravitacional esperado [7.0, 12.5] m/s² tras calentamiento y corrige
  * convención de signo (p. ej. iOS accelerationIncludingGravity invertido respecto a W3C).
  */
-export function createGravityEstimator({ tauSeconds = 0.25, warmupMs = 150, minSamples = 5 } = {}) {
+export function createGravityEstimator({ tauSeconds = 0.65, warmupMs = 100, minSamples = 3 } = {}) {
   let g = { x: 0, y: 0, z: 0 };
   let initialized = false;
+  let warmedUp = false;
   let firstTs = null;
   let lastTs = null;
   let sampleCount = 0;
@@ -39,6 +40,7 @@ export function createGravityEstimator({ tauSeconds = 0.25, warmupMs = 150, minS
   function reset() {
     g = { x: 0, y: 0, z: 0 };
     initialized = false;
+    warmedUp = false;
     firstTs = null;
     lastTs = null;
     sampleCount = 0;
@@ -59,6 +61,7 @@ export function createGravityEstimator({ tauSeconds = 0.25, warmupMs = 150, minS
     const ay = Number(accelWithGravity.y);
     const az = Number(accelWithGravity.z);
     const ts = Number(timestampMs);
+    const accMag = Math.hypot(ax, ay, az);
 
     if (!initialized) {
       g = { x: ax, y: ay, z: az };
@@ -73,12 +76,15 @@ export function createGravityEstimator({ tauSeconds = 0.25, warmupMs = 150, minS
     lastTs = ts;
     sampleCount += 1;
 
-    const dtSec = Math.min(dtMs / 1000, 0.25);
-    const alpha = tauSeconds / (tauSeconds + dtSec);
-
-    g.x = alpha * g.x + (1 - alpha) * ax;
-    g.y = alpha * g.y + (1 - alpha) * ay;
-    g.z = alpha * g.z + (1 - alpha) * az;
+    // Congelar la estimación de gravedad durante picos dinámicos para no corromper g al agitar fuerte
+    const isDynamicSpike = warmedUp && Math.abs(accMag - 9.81) > 2.5;
+    if (!isDynamicSpike) {
+      const dtSec = Math.min(dtMs / 1000, 0.25);
+      const alpha = tauSeconds / (tauSeconds + dtSec);
+      g.x = alpha * g.x + (1 - alpha) * ax;
+      g.y = alpha * g.y + (1 - alpha) * ay;
+      g.z = alpha * g.z + (1 - alpha) * az;
+    }
 
     const gMag = Math.hypot(g.x, g.y, g.z);
     const elapsedWarmup = ts - firstTs;
@@ -91,7 +97,8 @@ export function createGravityEstimator({ tauSeconds = 0.25, warmupMs = 150, minS
       };
     }
 
-    if (gMag < 7.0 || gMag > 12.5) {
+    if (gMag < 6.5 || gMag > 13.5) {
+      warmedUp = false;
       return {
         linearAccel: { x: ax - g.x, y: ay - g.y, z: az - g.z },
         gravityReliable: false,
@@ -100,6 +107,7 @@ export function createGravityEstimator({ tauSeconds = 0.25, warmupMs = 150, minS
       };
     }
 
+    warmedUp = true;
     let lx = ax - g.x;
     let ly = ay - g.y;
     let lz = az - g.z;
@@ -143,6 +151,7 @@ export function createSensorManager({
   let lastValidSampleTs = -Infinity;
   let receivedAnyValidSample = false;
   let alphaNullWarned = false;
+  let nativeLinearSeenNonZero = false;
 
   let staleTimer = null;
   let desktopTimer = null;
@@ -253,20 +262,31 @@ export function createSensorManager({
 
     const acc = event.acceleration;
     const accG = event.accelerationIncludingGravity;
+    const hasFiniteLinear = Boolean(acc && isFiniteNum(acc.x) && isFiniteNum(acc.y) && isFiniteNum(acc.z));
+    const hasFiniteAccG = Boolean(accG && isFiniteNum(accG.x) && isFiniteNum(accG.y) && isFiniteNum(accG.z));
+
+    if (hasFiniteLinear) {
+      const linearAbsSum = Math.abs(Number(acc.x)) + Math.abs(Number(acc.y)) + Math.abs(Number(acc.z));
+      if (linearAbsSum > 0.05) {
+        nativeLinearSeenNonZero = true;
+      }
+    }
+
+    const est = hasFiniteAccG ? gravityEstimator.update(accG, lastOrientation, now) : null;
+
     let linearAccel = null;
     let gravityReliable = false;
     let accelSource = "unavailable";
     let accelSourceLabel = "No fiable";
     let gravityReason = "NO_DATA";
 
-    if (acc && isFiniteNum(acc.x) && isFiniteNum(acc.y) && isFiniteNum(acc.z)) {
+    if (hasFiniteLinear && (nativeLinearSeenNonZero || !hasFiniteAccG)) {
       linearAccel = { x: Number(acc.x), y: Number(acc.y), z: Number(acc.z) };
       gravityReliable = true;
       accelSource = "hardware_linear";
       accelSourceLabel = "Lineal nativa";
       gravityReason = "NATIVE_LINEAR_ACCEL";
-    } else if (accG && isFiniteNum(accG.x) && isFiniteNum(accG.y) && isFiniteNum(accG.z)) {
-      const est = gravityEstimator.update(accG, lastOrientation, now);
+    } else if (est) {
       linearAccel = est.linearAccel;
       gravityReliable = est.gravityReliable;
       accelSource = "lowpass_estimated";
@@ -399,6 +419,7 @@ export function createSensorManager({
     receivedAnyValidSample = false;
     staleNotified = false;
     alphaNullWarned = false;
+    nativeLinearSeenNonZero = false;
     lastOrientation = null;
     lastOrientationTs = -Infinity;
     lastPrimaryOrientationTs = -Infinity;

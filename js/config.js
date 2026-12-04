@@ -41,10 +41,10 @@ export const APP_CONFIG = Object.freeze({
 
   // Umbrales iniciales ajustables de sacudida vertical (disparo directo al cruzar umbral + cooldown)
   shakeDefaults: Object.freeze({
-    thresholdMs2: 3.0,
-    cooldownMs: 800,
+    thresholdMs2: 2.5,
+    cooldownMs: 700,
     pulseMs: 500,
-    minVerticalRatio: 0.45,
+    minVerticalRatio: 0.35,
   }),
 
   // Temporizadores y reglas del controlador determinista

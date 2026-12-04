@@ -7,6 +7,7 @@ import {
   evaluateShake,
   projectAccelerationToWorldZ,
 } from "../js/shake-engine.js";
+import { createGravityEstimator } from "../js/sensor-manager.js";
 
 test("proyección al eje vertical del mundo en posturas plana, vertical, inclinada y lateral", () => {
   const upFlat = computeWorldUpInDeviceFrame(0, 0);
@@ -82,7 +83,7 @@ test("rechaza picos bajo umbral y sacudidas horizontales dominantes", () => {
   assert.equal(res.detected, false);
   assert.equal(res.state.phase, "IDLE");
 
-  // Sacudida horizontal dominante (x=12, z=3.5 -> |azWorld| < aHorizontal * 0.45)
+  // Sacudida horizontal dominante (x=12, z=3.5 -> |azWorld| < aHorizontal * 0.35)
   res = evaluateShake(
     { linearAccel: { x: 12, y: 0, z: 3.5 }, orientation, gravityReliable: true, timestampMs: 2000 },
     DEFAULT_SHAKE_CONFIG,
@@ -90,6 +91,30 @@ test("rechaza picos bajo umbral y sacudidas horizontales dominantes", () => {
   );
   assert.equal(res.detected, false);
   assert.equal(res.state.phase, "IDLE");
+});
+
+test("createGravityEstimator congela gravedad al agitar fuerte y mantiene gravityReliable=true", () => {
+  const est = createGravityEstimator();
+  const orientation = { beta: 0, gamma: 0 };
+
+  // Calentamiento en reposo (0, 0, 9.81)
+  est.update({ x: 0, y: 0, z: 9.81 }, orientation, 100);
+  est.update({ x: 0, y: 0, z: 9.81 }, orientation, 160);
+  const ready = est.update({ x: 0, y: 0, z: 9.81 }, orientation, 220);
+  assert.equal(ready.gravityReliable, true);
+
+  // Sacudida brusca (+14 m/s² sobre gravedad): no debe corromper g ni apagar gravityReliable
+  const shaken = est.update({ x: 0, y: 0, z: 23.81 }, orientation, 260);
+  assert.equal(shaken.gravityReliable, true);
+  assert.ok(shaken.linearAccel.z > 13.0);
+
+  const shakeRes = evaluateShake(
+    { linearAccel: shaken.linearAccel, orientation, gravityReliable: shaken.gravityReliable, timestampMs: 260 },
+    DEFAULT_SHAKE_CONFIG,
+    createInitialShakeState()
+  );
+  assert.equal(shakeRes.detected, true);
+  assert.equal(shakeRes.candidate.physicalCode, 5);
 });
 
 test("deshabilita detección si gravedad no es fiable, valores null o muestra atrasada", () => {

@@ -7,10 +7,10 @@
  */
 
 export const DEFAULT_SHAKE_CONFIG = Object.freeze({
-  thresholdMs2: 3.0,
-  cooldownMs: 800,
+  thresholdMs2: 2.5,
+  cooldownMs: 700,
   pulseMs: 500,
-  minVerticalRatio: 0.45,
+  minVerticalRatio: 0.35,
 });
 
 const DEG_TO_RAD = Math.PI / 180;

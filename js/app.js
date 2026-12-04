@@ -314,6 +314,12 @@ function initApp() {
       ui.updateStages({
         gestureText: `SACUDIDA ${shakeCand.direction} (${shakeCand.physicalCode})`,
       });
+      if (!controller.getState().deadmanHeld) {
+        ui.appendLog(
+          "warn",
+          `Sacudida ${shakeCand.direction} detectada (Z=${currentShakeResult.telemetry.azWorld.toFixed(1)} m/s²): mantén presionado MANTENER PARA MOVER para enviarla.`
+        );
+      }
     } else if (cand) {
       const reasonTag = cand.conflict ? " [Conflicto]" : cand.isNeutral ? " [Neutral]" : "";
       ui.updateStages({
