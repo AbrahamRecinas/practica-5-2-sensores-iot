@@ -12,8 +12,8 @@ const MAPPING_TABLE_ROWS = Object.freeze([
   { signal: "Inclinación izquierda (γ)", condition: "Δγ <= -10° (250 ms)", code: "8", action: "Diagonal izquierda" },
   { signal: "Rotación horaria (α)", condition: "Δα <= -15° circular", code: "3", action: "Girar derecha" },
   { signal: "Rotación antihoraria (α)", condition: "Δα >= +15° circular", code: "4", action: "Girar izquierda" },
-  { signal: "Sacudida vertical arriba", condition: ">= +5 m/s² + freno", code: "5", action: "Alzar pala (500 ms → 12)" },
-  { signal: "Sacudida vertical abajo", condition: "<= -5 m/s² + freno", code: "6", action: "Bajar pala (500 ms → 12)" },
+  { signal: "Sacudida vertical arriba", condition: "Botón ▲ (mantener) o >= 3 m/s²", code: "5", action: "Alzar pala (suelta → 12)" },
+  { signal: "Sacudida vertical abajo", condition: "Botón ▼ (mantener) o <= -3 m/s²", code: "6", action: "Bajar pala (suelta → 12)" },
   { signal: "Neutral / conflicto / fallo", condition: "Zona muerta o desarme", code: "12", action: "Detener (prioridad)" },
 ]);
 
@@ -71,6 +71,8 @@ export function createUi() {
     btnSensorsToggle: document.getElementById("btn-sensors-toggle"),
     btnCalibrate: document.getElementById("btn-calibrate"),
     btnOpenMechanisms: document.getElementById("btn-open-mechanisms"),
+    btnPalaUp: document.getElementById("btn-pala-up"),
+    btnPalaDown: document.getElementById("btn-pala-down"),
     btnModeLocal: document.getElementById("btn-mode-local"),
     btnModeRemote: document.getElementById("btn-mode-remote"),
     btnDeadman: document.getElementById("btn-deadman"),

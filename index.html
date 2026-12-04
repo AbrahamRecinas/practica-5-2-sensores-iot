@@ -157,7 +157,7 @@
                 Activa los sensores primero
               </div>
 
-              <div class="quick-actions-row mb-2">
+              <div class="quick-actions-row mb-1">
                 <button id="btn-sensors-toggle" type="button" class="btn btn-info btn-sm fw-semibold quick-btn">
                   Sensores
                 </button>
@@ -166,6 +166,15 @@
                 </button>
                 <button id="btn-open-mechanisms" type="button" class="btn btn-outline-light btn-sm fw-semibold quick-btn">
                   Mecanismos
+                </button>
+              </div>
+
+              <div class="pala-actions-row mb-2">
+                <button id="btn-pala-up" type="button" class="btn btn-outline-cyan btn-sm fw-semibold pala-btn">
+                  ▲ Subir pala (5)
+                </button>
+                <button id="btn-pala-down" type="button" class="btn btn-outline-cyan btn-sm fw-semibold pala-btn">
+                  ▼ Bajar pala (6)
                 </button>
               </div>
 
@@ -494,9 +503,9 @@
                         <div class="col-6">
                           <label for="cfg-shake-threshold" class="form-label mb-0 d-flex justify-content-between">
                             <span>Umbral sacudida</span>
-                            <span id="lbl-shake-threshold" class="font-monospace tabular-nums">5.0 m/s²</span>
+                            <span id="lbl-shake-threshold" class="font-monospace tabular-nums">3.0 m/s²</span>
                           </label>
-                          <input id="cfg-shake-threshold" type="range" min="2" max="14" step="0.5" class="form-range" value="5" />
+                          <input id="cfg-shake-threshold" type="range" min="1.5" max="12" step="0.5" class="form-range" value="3" />
                         </div>
                         <div class="col-6">
                           <label for="cfg-shake-pulse" class="form-label mb-0 d-flex justify-content-between">

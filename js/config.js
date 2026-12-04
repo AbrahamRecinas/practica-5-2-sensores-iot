@@ -39,15 +39,15 @@ export const APP_CONFIG = Object.freeze({
     invertGamma: false,
   }),
 
-  // Umbrales iniciales ajustables de sacudida vertical
+  // Umbrales iniciales ajustables de sacudida vertical (suavizados para uso cómodo en mano)
   shakeDefaults: Object.freeze({
-    thresholdMs2: 5.0,
-    brakeThresholdRatio: 0.55,
-    minWindowMs: 100,
-    maxWindowMs: 300,
+    thresholdMs2: 3.0,
+    brakeThresholdRatio: 0.35,
+    minWindowMs: 60,
+    maxWindowMs: 450,
     cooldownMs: 800,
     pulseMs: 500,
-    minVerticalRatio: 0.75,
+    minVerticalRatio: 0.5,
   }),
 
   // Temporizadores y reglas del controlador determinista

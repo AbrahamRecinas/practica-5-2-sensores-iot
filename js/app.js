@@ -690,9 +690,8 @@ function initApp() {
     controller.setControlMode(CONTROL_MODES.REMOTO);
   });
 
-  // Blindaje estricto del botón de habilitación mantenida (hombre muerto)
-  const deadmanBtn = ui.el.btnDeadman;
-  if (deadmanBtn) {
+  function bindHoldButton(btnEl, { onEngage, onRelease }) {
+    if (!btnEl) return;
     let activePointerId = null;
     let activeTouchFallback = false;
 
@@ -700,75 +699,102 @@ function initApp() {
       ev.preventDefault();
       ev.stopPropagation();
     };
-    deadmanBtn.addEventListener("contextmenu", blockBrowserLongPress);
-    deadmanBtn.addEventListener("dragstart", blockBrowserLongPress);
-    deadmanBtn.addEventListener("selectstart", blockBrowserLongPress);
+    btnEl.addEventListener("contextmenu", blockBrowserLongPress);
+    btnEl.addEventListener("dragstart", blockBrowserLongPress);
+    btnEl.addEventListener("selectstart", blockBrowserLongPress);
 
-    const engageDeadman = () => {
-      controller.setDeadmanHeld(true);
-    };
-
-    const releaseDeadman = () => {
+    const release = () => {
       if (activePointerId === null && !activeTouchFallback) return;
       activePointerId = null;
       activeTouchFallback = false;
-      controller.setDeadmanHeld(false);
+      onRelease();
     };
 
-    deadmanBtn.addEventListener("pointerdown", (event) => {
+    btnEl.addEventListener("pointerdown", (event) => {
       if (event.button !== undefined && event.button !== 0 && event.pointerType === "mouse") return;
       event.preventDefault();
       if (activePointerId !== null) return;
       activePointerId = event.pointerId;
       activeTouchFallback = false;
       try {
-        deadmanBtn.setPointerCapture(event.pointerId);
+        btnEl.setPointerCapture(event.pointerId);
       } catch {
         // Algunos navegadores móviles no soportan Pointer Capture en ciertos elementos
       }
-      engageDeadman();
+      onEngage();
     });
 
-    deadmanBtn.addEventListener("pointerup", (event) => {
+    btnEl.addEventListener("pointerup", (event) => {
       if (activePointerId !== event.pointerId) return;
       event.preventDefault();
-      releaseDeadman();
+      release();
     });
 
-    deadmanBtn.addEventListener("pointercancel", (event) => {
+    btnEl.addEventListener("pointercancel", (event) => {
       if (activePointerId !== event.pointerId) return;
-      releaseDeadman();
+      release();
     });
 
-    deadmanBtn.addEventListener("lostpointercapture", (event) => {
+    btnEl.addEventListener("lostpointercapture", (event) => {
       if (activePointerId !== event.pointerId) return;
-      releaseDeadman();
+      release();
     });
 
-    // Respaldo touch limpio solo si no hubo pointerdown activo (sin doble disparo)
-    deadmanBtn.addEventListener(
+    btnEl.addEventListener(
       "touchstart",
       (event) => {
         event.preventDefault();
         if (activePointerId !== null || activeTouchFallback) return;
         activeTouchFallback = true;
-        engageDeadman();
+        onEngage();
       },
       { passive: false }
     );
 
-    deadmanBtn.addEventListener("touchend", () => {
+    btnEl.addEventListener("touchend", () => {
       if (!activeTouchFallback) return;
-      releaseDeadman();
+      release();
     });
 
-    deadmanBtn.addEventListener("touchcancel", () => {
+    btnEl.addEventListener("touchcancel", () => {
       if (!activeTouchFallback) return;
-      releaseDeadman();
+      release();
     });
 
-    window.addEventListener("blur", releaseDeadman);
+    window.addEventListener("blur", release);
   }
+
+  // Blindaje estricto del botón de habilitación mantenida (hombre muerto)
+  bindHoldButton(ui.el.btnDeadman, {
+    onEngage: () => controller.setDeadmanHeld(true),
+    onRelease: () => controller.setDeadmanHeld(false),
+  });
+
+  // Controles directos rápidos de Pala: mantener para subir (5) o bajar (6), soltar -> 12 · DETENER
+  function bindPalaHold(btnEl, physicalCode, label) {
+    let engaged = false;
+    bindHoldButton(btnEl, {
+      onEngage: () => {
+        const res = controller.solicitarComandoTactil(physicalCode);
+        if (res?.dispatched) {
+          engaged = true;
+          btnEl?.classList.add("is-active");
+          vibrateFeedback(15);
+          ui.updateStages({ gestureText: `Botón ${label}` });
+        }
+      },
+      onRelease: () => {
+        btnEl?.classList.remove("is-active");
+        if (engaged) {
+          engaged = false;
+          controller.detener({ emergency: false, reason: "PALA_RELEASED" });
+        }
+      },
+    });
+  }
+
+  bindPalaHold(ui.el.btnPalaUp, 5, "Subir pala (5)");
+  bindPalaHold(ui.el.btnPalaDown, 6, "Bajar pala (6)");
 
   ui.el.btnEmergencyStop?.addEventListener("click", () => {
     vibrateFeedback([20, 40, 20]);

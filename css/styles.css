@@ -246,10 +246,34 @@ body {
 }
 
 .quick-btn {
-  min-height: 36px;
-  font-size: 0.78rem;
-  padding: 0.25rem 0.35rem;
+  min-height: 34px;
+  font-size: 0.76rem;
+  padding: 0.2rem 0.35rem;
   white-space: nowrap;
+}
+
+.pala-actions-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.4rem;
+}
+
+.pala-btn {
+  min-height: 38px;
+  font-size: 0.8rem;
+  border: 1px solid rgba(6, 182, 212, 0.55);
+  background: rgba(6, 182, 212, 0.1);
+  color: #cffafe;
+  border-radius: 0.5rem;
+  transition: transform 70ms ease, background-color 100ms ease, box-shadow 100ms ease;
+}
+
+.pala-btn.is-active {
+  background: linear-gradient(135deg, rgba(6, 182, 212, 0.45), rgba(8, 145, 178, 0.72));
+  border-color: var(--accent-cyan);
+  color: #ffffff;
+  box-shadow: 0 0 0 0.18rem rgba(6, 182, 212, 0.35);
+  transform: scale(0.99);
 }
 
 .main-hold-row {
