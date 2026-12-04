@@ -947,9 +947,10 @@ function initApp() {
     orientationConfig.invertGamma = Boolean(ui.el.cfgInvertGamma?.checked);
     orientationConfig.invertAlpha = Boolean(ui.el.cfgInvertAlpha?.checked);
 
-    shakeConfig.thresholdMs2 = Number(ui.el.cfgShakeThreshold?.value || 5);
-    shakeConfig.cooldownMs = Number(ui.el.cfgShakeCooldown?.value || 800);
-    shakeConfig.pulseMs = Number(ui.el.cfgShakePulse?.value || 500);
+    shakeConfig.thresholdMs2 = Number(ui.el.cfgShakeThreshold?.value || 2.5);
+    shakeConfig.cooldownMs = Number(ui.el.cfgShakeCooldown?.value || 700);
+    const rawPulse = ui.el.cfgShakePulse?.value;
+    shakeConfig.pulseMs = rawPulse !== undefined && rawPulse !== "" ? Number(rawPulse) : 0;
 
     const stabilityMs = Number(ui.el.cfgStabilityMs?.value || 250);
     controllerConfig.stabilityMs = stabilityMs;

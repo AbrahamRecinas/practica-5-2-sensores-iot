@@ -9,7 +9,7 @@
 export const DEFAULT_SHAKE_CONFIG = Object.freeze({
   thresholdMs2: 2.5,
   cooldownMs: 700,
-  pulseMs: 500,
+  pulseMs: 0,
   minVerticalRatio: 0.35,
 });
 
@@ -138,7 +138,8 @@ export function evaluateShake(sample, config = {}, prevState = null) {
   const { azWorld, aHorizontal, magnitude } = projection;
   const threshold = Math.max(0.5, Number(cfg.thresholdMs2) || 3.0);
   const cooldownMs = Math.max(100, Number(cfg.cooldownMs) || 800);
-  const pulseMs = Math.max(100, Number(cfg.pulseMs) || 500);
+  const rawPulse = cfg.pulseMs !== undefined && cfg.pulseMs !== null ? Number(cfg.pulseMs) : 0;
+  const pulseMs = Number.isFinite(rawPulse) && rawPulse > 0 ? rawPulse : 0;
   const minVerticalRatio = Math.max(0, Number(cfg.minVerticalRatio) ?? 0.45);
 
   if (state.phase === "COOLDOWN") {

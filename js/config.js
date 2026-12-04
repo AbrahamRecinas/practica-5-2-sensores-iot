@@ -43,7 +43,7 @@ export const APP_CONFIG = Object.freeze({
   shakeDefaults: Object.freeze({
     thresholdMs2: 2.5,
     cooldownMs: 700,
-    pulseMs: 500,
+    pulseMs: 0, // 0 = continuo hasta soltar MANTENER PARA MOVER
     minVerticalRatio: 0.35,
   }),
 
@@ -52,7 +52,7 @@ export const APP_CONFIG = Object.freeze({
     stabilityMs: 250,
     sampleStaleMs: 1500,
     desktopDetectMs: 1500,
-    shakePulseMs: 500,
+    shakePulseMs: 0,
   }),
 
   stopPhysicalCode: 12,

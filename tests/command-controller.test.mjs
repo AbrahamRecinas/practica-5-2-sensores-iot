@@ -286,6 +286,46 @@ test("fallo REST/WSS en REMOTO desarma a ERROR y no reproduce comandos tras reco
   assert.equal(ctrl.getState().state, CONTROLLER_STATES.DESARMADO);
 });
 
+test("sacudida continua (pulseMs=0) mantiene 5 · Alzar pala activo hasta que se suelta el botón", () => {
+  const dispatched = [];
+  const ctrl = createCommandController({
+    stabilityMs: 250,
+    shakePulseMs: 0,
+    onDispatchCommand: (cmd) => dispatched.push(cmd),
+  });
+
+  ctrl.iniciar({ nowMs: 1000 });
+  ctrl.actualizar({
+    orientationResult: makeOrientation(12, { isNeutral: true }),
+    sensorsValid: true,
+    isCalibrated: true,
+    nowMs: 1000,
+  });
+  ctrl.setDeadmanHeld(true, { nowMs: 1000 });
+
+  // Dispara sacudida arriba con pulseMs=0
+  ctrl.actualizar({
+    orientationResult: makeOrientation(12, { isNeutral: true }),
+    shakeResult: { detected: true, candidate: { physicalCode: 5, label: "Alzar pala", pulseMs: 0 } },
+    nowMs: 1100,
+  });
+  assert.equal(dispatched.length, 1);
+  assert.equal(dispatched[0].physicalCode, 5);
+
+  // Tras 1000 ms manteniendo pulsado: NO debe auto-detenerse ni desarmar
+  ctrl.actualizar({ orientationResult: makeOrientation(1), nowMs: 1600 });
+  ctrl.checkTimers(2100);
+  assert.equal(dispatched.length, 1);
+  assert.equal(ctrl.getState().state, CONTROLLER_STATES.LOCAL);
+  assert.equal(ctrl.getState().deadmanHeld, true);
+
+  // Solo al soltar el botón se detiene con 12 · DETENER
+  ctrl.setDeadmanHeld(false, { nowMs: 2200 });
+  assert.equal(dispatched.length, 2);
+  assert.equal(dispatched[1].physicalCode, 12);
+  assert.equal(ctrl.getState().state, CONTROLLER_STATES.DESARMADO);
+});
+
 test("utilidades de diagnóstico WSS enmascaran JWT y traducen códigos de cierre", () => {
   assert.equal(
     maskWsTokenUrl("wss://grua-abraham.duckdns.org/ws/vehiculo/1?token=eyJabc.123.xyz"),

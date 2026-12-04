@@ -12,8 +12,8 @@ const MAPPING_TABLE_ROWS = Object.freeze([
   { signal: "Inclinación izquierda (γ)", condition: "Δγ <= -10° (250 ms)", code: "8", action: "Diagonal izquierda" },
   { signal: "Rotación horaria (α)", condition: "Δα <= -15° circular", code: "3", action: "Girar derecha" },
   { signal: "Rotación antihoraria (α)", condition: "Δα >= +15° circular", code: "4", action: "Girar izquierda" },
-  { signal: "Sacudida vertical arriba", condition: "Botón ▲ o tirón arriba >= 2.5 m/s²", code: "5", action: "Alzar pala (500 ms / suelta → 12)" },
-  { signal: "Sacudida vertical abajo", condition: "Botón ▼ o tirón abajo <= -2.5 m/s²", code: "6", action: "Bajar pala (500 ms / suelta → 12)" },
+  { signal: "Sacudida vertical arriba", condition: "Botón ▲ o tirón arriba >= 2.5 m/s²", code: "5", action: "Alzar pala (hasta soltar → 12)" },
+  { signal: "Sacudida vertical abajo", condition: "Botón ▼ o tirón abajo <= -2.5 m/s²", code: "6", action: "Bajar pala (hasta soltar → 12)" },
   { signal: "Neutral / conflicto / fallo", condition: "Zona muerta o desarme", code: "12", action: "Detener (prioridad)" },
 ]);
 
@@ -193,7 +193,9 @@ export function createUi() {
     if (el.lblHysteresis) el.lblHysteresis.textContent = `${oriCfg.hysteresisDeg}°`;
     if (el.lblStabilityMs) el.lblStabilityMs.textContent = `${ctrlCfg.stabilityMs} ms`;
     if (el.lblShakeThreshold) el.lblShakeThreshold.textContent = `${Number(shakeCfg.thresholdMs2).toFixed(1)} m/s²`;
-    if (el.lblShakePulse) el.lblShakePulse.textContent = `${shakeCfg.pulseMs} ms`;
+    if (el.lblShakePulse) {
+      el.lblShakePulse.textContent = Number(shakeCfg.pulseMs) > 0 ? `${shakeCfg.pulseMs} ms` : "Hasta soltar";
+    }
     if (el.lblShakeCooldown) el.lblShakeCooldown.textContent = `${shakeCfg.cooldownMs} ms`;
   }
 

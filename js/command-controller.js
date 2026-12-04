@@ -27,7 +27,7 @@ const STOP_CODE = 12;
 const DEFAULT_CONFIG = Object.freeze({
   stabilityMs: 250,
   sampleStaleMs: 1500,
-  shakePulseMs: 500,
+  shakePulseMs: 0,
 });
 
 export function createCommandController(options = {}) {
@@ -713,7 +713,7 @@ export function createCommandController(options = {}) {
   }
 
   function checkTimers(nowMs = Date.now()) {
-    if (activeShakePulse && nowMs >= activeShakePulse.endsAtMs) {
+    if (activeShakePulse && activeShakePulse.endsAtMs !== null && nowMs >= activeShakePulse.endsAtMs) {
       finishShakePulse(nowMs);
     }
 
@@ -750,7 +750,7 @@ export function createCommandController(options = {}) {
       channels.sensorsValid = Boolean(sensorsValid);
     }
 
-    if (activeShakePulse && nowMs >= activeShakePulse.endsAtMs) {
+    if (activeShakePulse && activeShakePulse.endsAtMs !== null && nowMs >= activeShakePulse.endsAtMs) {
       finishShakePulse(nowMs);
     }
 
@@ -825,7 +825,11 @@ export function createCommandController(options = {}) {
     // 1. Prioridad de sacudida vertical (si no hay pulso activo)
     if (activeShakePulse === null && shakeResult?.detected && shakeResult.candidate) {
       const shakeCode = shakeResult.candidate.physicalCode;
-      const pulseMs = Number(shakeResult.candidate.pulseMs || config.shakePulseMs);
+      const rawPulse =
+        shakeResult.candidate.pulseMs !== undefined && shakeResult.candidate.pulseMs !== null
+          ? Number(shakeResult.candidate.pulseMs)
+          : config.shakePulseMs;
+      const pulseMs = Number.isFinite(rawPulse) && rawPulse > 0 ? rawPulse : 0;
       pendingCandidate = null;
       orientationSuspended = true;
       requireNeutralRearm = true;
@@ -833,7 +837,7 @@ export function createCommandController(options = {}) {
         physicalCode: shakeCode,
         label: shakeResult.candidate.label,
         startedAtMs: nowMs,
-        endsAtMs: nowMs + pulseMs,
+        endsAtMs: pulseMs > 0 ? nowMs + pulseMs : null,
       };
       dispatch(shakeCode, {
         force: true,
