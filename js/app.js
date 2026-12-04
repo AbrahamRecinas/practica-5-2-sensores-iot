@@ -1,0 +1,795 @@
+/**
+ * Orquestador principal de la Práctica 5.2 (Electrónica Sensorial IoT).
+ * Integra sensor-manager, motores puros (orientación y sacudida), command-controller,
+ * api-client, ws-client, simulador local de escritorio y exporta createControlCommandAdapter
+ * para reutilización directa en CONTROL (4.1) sin duplicar contratos.
+ */
+
+import { APP_CONFIG, MOD_GRUA_12F_REFERENCE } from "./config.js";
+import { createApiClient } from "./api-client.js";
+import { createWsClient, correlateWsWithHttp } from "./ws-client.js";
+import { createSensorManager } from "./sensor-manager.js";
+import {
+  createInitialOrientationState,
+  createNeutralCalibration,
+  evaluateOrientation,
+} from "./orientation-engine.js";
+import {
+  createInitialShakeState,
+  evaluateShake,
+} from "./shake-engine.js";
+import {
+  CONTROL_MODES,
+  createCommandController,
+} from "./command-controller.js";
+import { createUi } from "./ui.js";
+
+/**
+ * Adaptador de comandos reutilizable en CONTROL (4.1) junto a Joystick y 5.1 (Visión)
+ * sin duplicar contratos REST/WSS.
+ */
+export function createControlCommandAdapter({
+  apiClient,
+  getVehicleId,
+  onHttpAccepted = null,
+  onHttpError = null,
+}) {
+  return async function dispatchCommand({
+    physicalCode,
+    idComando,
+    nombre,
+    mode,
+    isEmergency,
+  }) {
+    if (mode !== CONTROL_MODES.REMOTO) {
+      return {
+        simulated: true,
+        codigo_fisico: physicalCode,
+        nombre,
+      };
+    }
+
+    const vehicleId = typeof getVehicleId === "function" ? getVehicleId() : 1;
+    try {
+      const response = await apiClient.sendMovement(vehicleId, idComando, Boolean(isEmergency));
+      if (typeof onHttpAccepted === "function") {
+        onHttpAccepted({
+          physicalCode,
+          idComando,
+          nombre,
+          response,
+          acceptedAtMs: Date.now(),
+        });
+      }
+      return response;
+    } catch (err) {
+      if (typeof onHttpError === "function") {
+        onHttpError(err, { physicalCode, idComando, nombre });
+      }
+      throw err;
+    }
+  };
+}
+
+function initApp() {
+  const ui = createUi();
+  ui.renderMappingTable();
+
+  let currentUser = null;
+  let vehicleId = APP_CONFIG.defaultVehicleId;
+  let activeCatalog = [...MOD_GRUA_12F_REFERENCE];
+  let catalogSource = "Catálogo base";
+  let lastHttpAccepted = null;
+
+  // Estado de sensores reales y simulador local
+  let calibration = null;
+  let orientationState = createInitialOrientationState();
+  let shakeState = createInitialShakeState();
+  let latestOrientationSample = null;
+  let latestLinearAccel = { x: 0, y: 0, z: 0 };
+  let latestAccelSource = "unavailable";
+  let latestGravityReliable = false;
+  let latestOrientationResult = null;
+  let latestShakeResult = null;
+
+  let simulatorEnabled = false;
+  let simulatorTimer = null;
+
+  let orientationConfig = { ...APP_CONFIG.orientationDefaults };
+  let shakeConfig = { ...APP_CONFIG.shakeDefaults };
+  let controllerConfig = { ...APP_CONFIG.controllerDefaults };
+
+  const apiClient = createApiClient({
+    baseUrl: APP_CONFIG.apiBaseUrl,
+    timeoutMs: APP_CONFIG.httpTimeoutMs,
+    onAuthExpired: (code) => {
+      ui.appendLog("error", `Sesión expirada o rechazada (${code}). Desarmando por seguridad.`);
+      controller.onChannelFailure({ source: "AUTH", message: `Sesión inválida (${code})` });
+      handleLogoutCleanup();
+    },
+  });
+
+  const wsClient = createWsClient({
+    wsBaseUrl: APP_CONFIG.wsBaseUrl,
+    pathTemplate: APP_CONFIG.wsPathTemplate,
+    tokenQueryParam: APP_CONFIG.wsTokenQueryParam,
+    heartbeatMs: APP_CONFIG.wsHeartbeatMs,
+    maxReconnectAttempts: APP_CONFIG.wsReconnectMaxAttempts,
+    reconnectBaseMs: APP_CONFIG.wsReconnectBaseMs,
+    reconnectMaxMs: APP_CONFIG.wsReconnectMaxMs,
+    onStatusChange: ({ status, connected, detail }) => {
+      ui.updateWsBadge(status, detail);
+      controller.setChannels({ wsOnline: connected });
+    },
+    onMessageEvent: (evt) => {
+      if (evt.eventType === "PONG") return;
+
+      if (evt.eventType === "COMANDOS_ACTUALIZADOS" && Array.isArray(evt.raw?.comandos)) {
+        activeCatalog = evt.raw.comandos;
+        controller.setCatalog(activeCatalog);
+        ui.renderTactileButtons(activeCatalog, currentUser?.rol || "LOCAL", (cf) => {
+          controller.solicitarComandoTactil(cf);
+        });
+        ui.appendLog("info", "Catálogo de comandos actualizado en vivo por WSS.");
+        return;
+      }
+
+      if (evt.eventType === "ACCESO_REVOCADO") {
+        ui.appendLog("error", `Acceso WSS revocado: ${evt.raw?.motivo || "Sin motivo"}`);
+        controller.onChannelFailure({ source: "WSS", message: "Acceso revocado por servidor" });
+        return;
+      }
+
+      const corr = correlateWsWithHttp(evt, lastHttpAccepted);
+      const corrLabel = corr.correlated ? ` [correlacionado por ${corr.matchBy}]` : "";
+      const hwLabel = evt.hardwareConfirmed
+        ? "Confirmación física hardware"
+        : "Evento servidor AWS (no confirma hardware)";
+      const codeStr = evt.codigoFisico !== null ? ` · Cód. ${evt.codigoFisico}` : "";
+
+      ui.updateStages({
+        wssText: `${evt.eventType}${codeStr} · ${hwLabel}${corrLabel}`,
+      });
+      ui.appendLog("info", `WSS ${evt.eventType}${codeStr} (${evt.nombre}) · ${hwLabel}${corrLabel}`);
+    },
+    onUnexpectedClose: ({ code }) => {
+      controller.onChannelFailure({
+        source: "WSS",
+        message: `WebSocket cerrado inesperadamente (${code})`,
+      });
+    },
+    onLog: (level, msg) => ui.appendLog(level, msg),
+  });
+
+  const commandAdapter = createControlCommandAdapter({
+    apiClient,
+    getVehicleId: () => vehicleId,
+    onHttpAccepted: ({ physicalCode, idComando, nombre, response, acceptedAtMs }) => {
+      lastHttpAccepted = {
+        codigoFisico: Number(response?.codigo_fisico ?? physicalCode),
+        idComando: Number(response?.id_comando ?? idComando),
+        idHistorial: response?.id_historial ?? null,
+        acceptedAtMs,
+      };
+      const histLabel = lastHttpAccepted.idHistorial ? ` · hist #${lastHttpAccepted.idHistorial}` : "";
+      ui.updateStages({
+        httpText: `200 OK · ${lastHttpAccepted.codigoFisico} · ${nombre}${histLabel}`,
+      });
+      ui.appendLog("success", `HTTP OK: ${lastHttpAccepted.codigoFisico} · ${nombre}${histLabel}`);
+    },
+    onHttpError: (err, { physicalCode, nombre }) => {
+      ui.updateStages({
+        httpText: `Error HTTP ${err?.status || "red"} · ${physicalCode} · ${err?.message || "Fallo"}`,
+      });
+      ui.appendLog("error", `Error REST (${physicalCode} · ${nombre}): ${err?.message || "Fallo"}`);
+    },
+  });
+
+  const controller = createCommandController({
+    ...controllerConfig,
+    onDispatchCommand: commandAdapter,
+    onStateChange: (ctrlState) => {
+      ui.updateControllerState(ctrlState);
+      renderVisualizerFrame();
+    },
+    onEvent: (evt) => {
+      switch (evt.type) {
+        case "command_requested":
+          ui.updateStages({
+            requestedText: `${evt.physicalCode} · ${evt.nombre} (${evt.mode})`,
+          });
+          if (evt.mode === CONTROL_MODES.LOCAL) {
+            ui.updateStages({
+              httpText: "Modo LOCAL (sin transmisión HTTP)",
+            });
+          }
+          break;
+        case "arm_blocked":
+          ui.appendLog("warn", `Armado bloqueado. Falta: ${(evt.missing || []).join(", ")}.`);
+          break;
+        case "armed":
+          ui.appendLog("success", "Controlador ARMADO (habilitación mantenida activa).");
+          break;
+        case "disarmed":
+          ui.appendLog("warn", `Desarmado (${evt.reason}): ${evt.message || ""}`);
+          break;
+        case "stop_skipped_no_channel":
+          ui.appendLog("warn", "Desarme local completado; sin canal API/sesión para enviar 12 · DETENER remoto.");
+          break;
+        case "shake_pulse_completed":
+          ui.appendLog("info", `Pulso de sacudida (${evt.physicalCode}) finalizado → 12 · DETENER automático. Regresa a neutral para rearmar.`);
+          break;
+        case "neutral_restored":
+          ui.appendLog("info", "Postura neutral restablecida.");
+          break;
+        case "command_blocked":
+          ui.appendLog("warn", evt.message || `Comando ${evt.physicalCode} bloqueado (${evt.reason}).`);
+          break;
+        case "late_response_ignored":
+          ui.appendLog("warn", `Respuesta HTTP tardía ignorada (epoch ${evt.dispatchEpoch} ≠ ${evt.currentEpoch}).`);
+          break;
+        default:
+          break;
+      }
+    },
+  });
+
+  controller.setCatalog(activeCatalog);
+  controller.setUserRole("LOCAL");
+  ui.updateControllerState(controller.getState());
+  ui.renderTactileButtons(activeCatalog, "LOCAL", (cf) => controller.solicitarComandoTactil(cf));
+
+  function processSample({
+    orientation,
+    linearAccel = null,
+    gravityReliable = false,
+    accelSource = latestAccelSource,
+    screenAngle = 0,
+    timestampMs = performance.now(),
+    stale = false,
+  }) {
+    if (orientation) {
+      latestOrientationSample = { ...orientation, screenAngle, timestampMs, stale };
+      if (!calibration) {
+        calibration = createNeutralCalibration(latestOrientationSample, orientationConfig);
+        ui.updateCalibrationSummary(calibration);
+        ui.appendLog("info", "Calibración neutral inicial capturada automáticamente.");
+      }
+
+      latestOrientationResult = evaluateOrientation(
+        latestOrientationSample,
+        calibration,
+        orientationConfig,
+        orientationState
+      );
+      orientationState = latestOrientationResult.state;
+    }
+
+    if (linearAccel !== null || !gravityReliable) {
+      latestLinearAccel = linearAccel || { x: 0, y: 0, z: 0 };
+      latestAccelSource = accelSource;
+      latestGravityReliable = gravityReliable;
+
+      latestShakeResult = evaluateShake(
+        {
+          linearAccel,
+          orientation: latestOrientationSample,
+          gravityReliable,
+          timestampMs,
+          stale,
+        },
+        shakeConfig,
+        shakeState
+      );
+      shakeState = latestShakeResult.state;
+    }
+
+    const cand = latestOrientationResult?.candidate;
+    const shakeCand = latestShakeResult?.detected ? latestShakeResult.candidate : null;
+    if (shakeCand) {
+      ui.updateStages({
+        gestureText: `SACUDIDA ${shakeCand.direction} → ${shakeCand.physicalCode} · ${shakeCand.label}`,
+      });
+    } else if (cand) {
+      const reasonTag = cand.conflict ? " (CONFLICTO)" : cand.isNeutral ? " (Neutral)" : "";
+      ui.updateStages({
+        gestureText: `${cand.physicalCode} · ${cand.label}${reasonTag}`,
+      });
+    }
+
+    controller.actualizar({
+      orientationResult: latestOrientationResult,
+      shakeResult: latestShakeResult,
+      sensorsValid: Boolean(latestOrientationSample && !stale),
+      stale,
+      nowMs: Date.now(),
+    });
+
+    ui.updateTelemetryReadings({
+      orientationResult: latestOrientationResult,
+      shakeResult: latestShakeResult,
+      linearAccel: latestLinearAccel,
+      accelSource: latestAccelSource,
+      gravityReliable: latestGravityReliable,
+      screenAngle,
+    });
+    renderVisualizerFrame();
+  }
+
+  function renderVisualizerFrame() {
+    ui.drawVisualizer({
+      orientationResult: latestOrientationResult,
+      shakeResult: latestShakeResult,
+      calibration,
+      thresholds: {
+        tractionDeadzoneDeg: orientationConfig.tractionDeadzoneDeg,
+        cabinDeadzoneDeg: orientationConfig.cabinDeadzoneDeg,
+        shakeThresholdMs2: shakeConfig.thresholdMs2,
+      },
+      controllerState: controller.getState(),
+    });
+  }
+
+  const sensorManager = createSensorManager({
+    sampleStaleMs: controllerConfig.sampleStaleMs,
+    onSample: (sample) => {
+      if (sample.type === "orientation") {
+        if (simulatorEnabled) {
+          stopDesktopSimulator({ silent: true });
+          ui.appendLog("info", "Sensores físicos detectados: simulador de escritorio desactivado.");
+        }
+        processSample({
+          orientation: sample.orientation,
+          screenAngle: sample.screenAngle,
+          timestampMs: sample.timestampMs,
+          stale: false,
+        });
+      } else if (sample.type === "motion") {
+        processSample({
+          orientation: null,
+          linearAccel: sample.linearAccel,
+          gravityReliable: sample.gravityReliable,
+          accelSource: sample.accelSource,
+          screenAngle: sample.screenAngle,
+          timestampMs: sample.timestampMs,
+          stale: false,
+        });
+      }
+    },
+    onStale: () => {
+      controller.actualizar({
+        orientationResult: evaluateOrientation(
+          { stale: true },
+          calibration,
+          orientationConfig,
+          orientationState
+        ),
+        sensorsValid: false,
+        stale: true,
+        nowMs: Date.now(),
+      });
+    },
+    onStatusChange: ({ status, detail, desktopFallbackSuggested }) => {
+      ui.updateSensorsBadge(status, detail);
+      if (desktopFallbackSuggested && !simulatorEnabled) {
+        ui.el.desktopSimulatorCard?.classList.add("border-info");
+      }
+    },
+    onLog: (level, msg) => ui.appendLog(level, msg),
+  });
+
+  // Timer de seguridad del controlador (expira pulsos de 500 ms y detecta muestras perdidas)
+  setInterval(() => {
+    controller.checkTimers(Date.now());
+  }, 50);
+
+  // ====================================================================
+  // Simulador local exclusivo de escritorio
+  // ====================================================================
+  function readSimulatorSample() {
+    return {
+      alpha: Number(ui.el.simAlpha?.value ?? 0),
+      beta: Number(ui.el.simBeta?.value ?? 30),
+      gamma: Number(ui.el.simGamma?.value ?? 0),
+      screenAngle: Number(ui.el.simScreenAngle?.value ?? 0),
+    };
+  }
+
+  function updateSimulatorLabels() {
+    const s = readSimulatorSample();
+    if (ui.el.simAlphaLabel) ui.el.simAlphaLabel.textContent = `${s.alpha}°`;
+    if (ui.el.simBetaLabel) ui.el.simBetaLabel.textContent = `${s.beta}°`;
+    if (ui.el.simGammaLabel) ui.el.simGammaLabel.textContent = `${s.gamma}°`;
+  }
+
+  function startDesktopSimulator() {
+    if (sensorManager.hasValidHardwareSamples()) {
+      ui.appendLog("warn", "Ya hay sensores físicos activos; el simulador solo aplica en escritorio sin hardware.");
+      return;
+    }
+    if (simulatorEnabled) {
+      stopDesktopSimulator();
+      return;
+    }
+    sensorManager.desactivar();
+    simulatorEnabled = true;
+    if (ui.el.btnSimEnable) ui.el.btnSimEnable.textContent = "Detener flujo simulado";
+    ui.updateSensorsBadge("simulated", "Simulación local");
+    controller.iniciar();
+
+    const tick = () => {
+      if (!simulatorEnabled) return;
+      const sim = readSimulatorSample();
+      processSample({
+        orientation: { alpha: sim.alpha, beta: sim.beta, gamma: sim.gamma },
+        linearAccel: { x: 0, y: 0, z: 0 },
+        gravityReliable: true,
+        accelSource: "simulated",
+        screenAngle: sim.screenAngle,
+        timestampMs: performance.now(),
+        stale: false,
+      });
+    };
+    tick();
+    simulatorTimer = setInterval(tick, 80);
+    ui.appendLog("info", "Flujo de simulación local activado (solo escritorio).");
+  }
+
+  function stopDesktopSimulator({ silent = false } = {}) {
+    if (!simulatorEnabled) return;
+    simulatorEnabled = false;
+    if (simulatorTimer !== null) {
+      clearInterval(simulatorTimer);
+      simulatorTimer = null;
+    }
+    if (ui.el.btnSimEnable) ui.el.btnSimEnable.textContent = "Activar flujo simulado";
+    if (!silent) {
+      controller.detener({ emergency: true, stopSensors: true, reason: "SIM_STOPPED" });
+      ui.updateSensorsBadge("inactive");
+      ui.appendLog("info", "Flujo de simulación local detenido.");
+    }
+  }
+
+  function triggerSimulatedShake(direction) {
+    if (!simulatorEnabled) {
+      startDesktopSimulator();
+    }
+    const sim = readSimulatorSample();
+    const peak = direction === "UP" ? 7.5 : -7.5;
+    const brake = direction === "UP" ? -5.0 : 5.0;
+    const baseTs = performance.now();
+
+    // Impulso inicial en Z mundo
+    processSample({
+      orientation: { alpha: sim.alpha, beta: sim.beta, gamma: sim.gamma },
+      linearAccel: computeDeviceAccelForWorldZ(sim.beta, sim.gamma, peak),
+      gravityReliable: true,
+      accelSource: "simulated",
+      screenAngle: sim.screenAngle,
+      timestampMs: baseTs,
+    });
+
+    // Frenado opuesto a los 160 ms (dentro de ventana 100-300 ms)
+    setTimeout(() => {
+      if (!simulatorEnabled) return;
+      processSample({
+        orientation: { alpha: sim.alpha, beta: sim.beta, gamma: sim.gamma },
+        linearAccel: computeDeviceAccelForWorldZ(sim.beta, sim.gamma, brake),
+        gravityReliable: true,
+        accelSource: "simulated",
+        screenAngle: sim.screenAngle,
+        timestampMs: baseTs + 160,
+      });
+    }, 160);
+  }
+
+  function triggerIsolatedBrakeTest() {
+    if (!simulatorEnabled) {
+      startDesktopSimulator();
+    }
+    const sim = readSimulatorSample();
+    // Un solo pico negativo sin fase previa no debe disparar si está en cooldown o sin frenado
+    processSample({
+      orientation: { alpha: sim.alpha, beta: sim.beta, gamma: sim.gamma },
+      linearAccel: computeDeviceAccelForWorldZ(sim.beta, sim.gamma, -6.5),
+      gravityReliable: true,
+      accelSource: "simulated",
+      screenAngle: sim.screenAngle,
+      timestampMs: performance.now(),
+    });
+    ui.appendLog("info", "Pulso aislado inyectado: sin fase opuesta en 100–300 ms no dispara comando.");
+  }
+
+  function computeDeviceAccelForWorldZ(betaDeg, gammaDeg, azWorld) {
+    const b = (betaDeg * Math.PI) / 180;
+    const g = (gammaDeg * Math.PI) / 180;
+    return {
+      x: azWorld * (-Math.cos(b) * Math.sin(g)),
+      y: azWorld * Math.sin(b),
+      z: azWorld * (Math.cos(b) * Math.cos(g)),
+    };
+  }
+
+  // ====================================================================
+  // Salud API / RDS, Sesión y Catálogo Real
+  // ====================================================================
+  async function verifyHealth() {
+    try {
+      const data = await apiClient.checkHealth();
+      const apiOnline = data?.status === "ok" || data?.api === "online";
+      const rdsStatus = data?.rds?.status || "unverified";
+      const latencyMs = data?.rds?.latency_ms ?? null;
+
+      ui.updateHealthBadges({ apiOnline, rdsStatus, latencyMs });
+      controller.setChannels({ apiOnline });
+    } catch (err) {
+      ui.updateHealthBadges({ apiOnline: false, rdsStatus: "unverified" });
+      controller.setChannels({ apiOnline: false });
+      ui.appendLog("warn", `Fallo al verificar /api/health: ${err?.message || "Sin red"}`);
+    }
+  }
+
+  async function loadVehicleCatalogAndConnectWs() {
+    const vid = Math.max(1, Number(ui.el.inputVehicleId?.value || APP_CONFIG.defaultVehicleId));
+    vehicleId = vid;
+
+    const cmds = await apiClient.getVehicleCommands(vehicleId);
+    activeCatalog = cmds;
+    catalogSource = "Catálogo AWS";
+    controller.setCatalog(activeCatalog);
+    controller.setUserRole(currentUser?.rol || "USUARIO");
+    ui.renderTactileButtons(activeCatalog, currentUser?.rol || "USUARIO", (cf) => {
+      controller.solicitarComandoTactil(cf);
+    });
+    ui.updateSessionUi({ user: currentUser, catalogSource });
+    ui.appendLog("success", `Catálogo real cargado para unidad #${vehicleId} (${cmds.length} entradas).`);
+
+    const customPath = ui.el.inputWsPath?.value?.trim() || APP_CONFIG.wsPathTemplate;
+    wsClient.connect({
+      vehicleId,
+      token: apiClient.getAccessToken(),
+      customPath,
+    });
+  }
+
+  function handleLogoutCleanup() {
+    wsClient.disconnect();
+    apiClient.clearTokens();
+    currentUser = null;
+    activeCatalog = [...MOD_GRUA_12F_REFERENCE];
+    catalogSource = "Catálogo base";
+    controller.setChannels({ authenticated: false, wsOnline: false });
+    controller.setCatalog(activeCatalog);
+    controller.setUserRole("LOCAL");
+    ui.renderTactileButtons(activeCatalog, "LOCAL", (cf) => controller.solicitarComandoTactil(cf));
+    ui.updateSessionUi({ user: null, catalogSource });
+  }
+
+  // ====================================================================
+  // Eventos UI y seguridad global
+  // ====================================================================
+  ui.el.btnSensorsToggle?.addEventListener("click", async () => {
+    if (sensorManager.isActive()) {
+      sensorManager.desactivar();
+      controller.detener({ emergency: true, stopSensors: true, reason: "SENSORS_DEACTIVATED" });
+      ui.el.btnSensorsToggle.textContent = "Activar sensores";
+      return;
+    }
+
+    stopDesktopSimulator({ silent: true });
+    // Llamada inmediata en el click para preservar gesto de usuario en iOS
+    const res = await sensorManager.activar();
+    if (res.ok) {
+      ui.el.btnSensorsToggle.textContent = "Desactivar sensores";
+      controller.iniciar();
+    }
+  });
+
+  ui.el.btnCalibrate?.addEventListener("click", () => {
+    const sample = latestOrientationSample || (simulatorEnabled ? readSimulatorSample() : null);
+    if (!sample) {
+      ui.appendLog("warn", "Activa los sensores o el simulador antes de calibrar neutral.");
+      return;
+    }
+    calibration = createNeutralCalibration(sample, orientationConfig);
+    orientationState = createInitialOrientationState();
+    ui.updateCalibrationSummary(calibration);
+    processSample({
+      orientation: sample,
+      screenAngle: sample.screenAngle ?? sensorManager.getScreenAngle(),
+      timestampMs: performance.now(),
+    });
+    ui.appendLog("success", "Postura neutral recalibrada.");
+  });
+
+  ui.el.btnModeLocal?.addEventListener("click", () => {
+    controller.setControlMode(CONTROL_MODES.LOCAL);
+  });
+
+  ui.el.btnModeRemote?.addEventListener("click", () => {
+    controller.setControlMode(CONTROL_MODES.REMOTO);
+  });
+
+  // Habilitación mantenida (hombre muerto)
+  const releaseDeadman = () => controller.setDeadmanHeld(false);
+  ui.el.btnDeadman?.addEventListener("pointerdown", (event) => {
+    event.preventDefault();
+    try {
+      ui.el.btnDeadman.setPointerCapture(event.pointerId);
+    } catch {
+      // noop
+    }
+    controller.setDeadmanHeld(true);
+  });
+  ui.el.btnDeadman?.addEventListener("pointerup", releaseDeadman);
+  ui.el.btnDeadman?.addEventListener("pointercancel", releaseDeadman);
+  ui.el.btnDeadman?.addEventListener("lostpointercapture", releaseDeadman);
+
+  ui.el.btnEmergencyStop?.addEventListener("click", () => {
+    controller.detener({ emergency: true, reason: "UI_STOP_BUTTON" });
+  });
+
+  document.addEventListener("keydown", (event) => {
+    const tag = event.target?.tagName;
+    const isInput = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+    if (event.code === "Escape" || (event.code === "Space" && !isInput)) {
+      event.preventDefault();
+      controller.detener({ emergency: true, reason: `KEY_${event.code.toUpperCase()}` });
+    }
+  });
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") {
+      controller.onVisibilityHidden();
+    }
+  });
+
+  window.addEventListener("pagehide", () => {
+    controller.onVisibilityHidden();
+    sensorManager.desactivar();
+    wsClient.disconnect({ silent: true });
+  });
+
+  // Formulario de login AWS
+  ui.el.loginForm?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const email = ui.el.inputEmail?.value?.trim() || "";
+    const password = ui.el.inputPassword?.value || "";
+    if (!email || !password) return;
+
+    ui.el.btnLogin.disabled = true;
+    try {
+      const tokenRes = await apiClient.login(email, password);
+      currentUser = tokenRes.usuario;
+      if (ui.el.inputPassword) ui.el.inputPassword.value = "";
+      controller.setChannels({ authenticated: true });
+      ui.appendLog("success", `Sesión iniciada como ${currentUser.nombre} (${currentUser.rol}).`);
+      await loadVehicleCatalogAndConnectWs();
+    } catch (err) {
+      ui.appendLog("error", `Error de login AWS: ${err?.message || "Credenciales inválidas"}`);
+    } finally {
+      ui.el.btnLogin.disabled = false;
+    }
+  });
+
+  ui.el.btnLogout?.addEventListener("click", async () => {
+    controller.detener({ emergency: true, reason: "LOGOUT" });
+    try {
+      await apiClient.logout();
+    } catch {
+      // noop
+    }
+    handleLogoutCleanup();
+    ui.appendLog("info", "Sesión cerrada y tokens revocados.");
+  });
+
+  ui.el.btnHealthCheck?.addEventListener("click", verifyHealth);
+
+  ui.el.btnWsReconnect?.addEventListener("click", () => {
+    if (!apiClient.getAccessToken()) return;
+    const vid = Math.max(1, Number(ui.el.inputVehicleId?.value || APP_CONFIG.defaultVehicleId));
+    vehicleId = vid;
+    wsClient.connect({
+      vehicleId,
+      token: apiClient.getAccessToken(),
+      customPath: ui.el.inputWsPath?.value?.trim() || APP_CONFIG.wsPathTemplate,
+    });
+  });
+
+  ui.el.btnExhibicionCheck?.addEventListener("click", async () => {
+    try {
+      const list = await apiClient.getPublicExhibicion();
+      ui.appendLog(
+        "info",
+        list.length > 0
+          ? `Unidades en exhibición disponibles: ${list.map((u) => `#${u.id_vehiculo} ${u.nombre}`).join(", ")}`
+          : "No hay unidades públicas en estado EXHIBICION actualmente."
+      );
+    } catch (err) {
+      ui.appendLog("error", `No se pudo consultar /api/public/exhibicion: ${err?.message || "Error"}`);
+    }
+  });
+
+  // Simulador escritorio
+  [ui.el.simAlpha, ui.el.simBeta, ui.el.simGamma].forEach((input) => {
+    input?.addEventListener("input", updateSimulatorLabels);
+  });
+  ui.el.btnSimEnable?.addEventListener("click", startDesktopSimulator);
+  ui.el.btnSimCenter?.addEventListener("click", () => {
+    if (!calibration) {
+      const s = readSimulatorSample();
+      calibration = createNeutralCalibration(s, orientationConfig);
+      ui.updateCalibrationSummary(calibration);
+    }
+    if (ui.el.simAlpha) ui.el.simAlpha.value = String(Math.round(calibration.alpha0));
+    if (ui.el.simBeta) ui.el.simBeta.value = String(Math.round(calibration.beta0));
+    if (ui.el.simGamma) ui.el.simGamma.value = String(Math.round(calibration.gamma0));
+    updateSimulatorLabels();
+  });
+  ui.el.btnSimShakeUp?.addEventListener("click", () => triggerSimulatedShake("UP"));
+  ui.el.btnSimShakeDown?.addEventListener("click", () => triggerSimulatedShake("DOWN"));
+  ui.el.btnSimBrakeOnly?.addEventListener("click", triggerIsolatedBrakeTest);
+
+  // Umbrales ajustables
+  function syncThresholdsFromInputs() {
+    orientationConfig.tractionDeadzoneDeg = Number(ui.el.cfgTractionDeadzone?.value || 10);
+    orientationConfig.cabinDeadzoneDeg = Number(ui.el.cfgCabinDeadzone?.value || 15);
+    orientationConfig.hysteresisDeg = Number(ui.el.cfgHysteresis?.value ?? 3);
+    shakeConfig.thresholdMs2 = Number(ui.el.cfgShakeThreshold?.value || 5);
+    shakeConfig.cooldownMs = Number(ui.el.cfgShakeCooldown?.value || 800);
+    shakeConfig.pulseMs = Number(ui.el.cfgShakePulse?.value || 500);
+
+    const stabilityMs = Number(ui.el.cfgStabilityMs?.value || 250);
+    controllerConfig.stabilityMs = stabilityMs;
+    controllerConfig.shakePulseMs = shakeConfig.pulseMs;
+    controller.setConfig({
+      stabilityMs,
+      shakePulseMs: shakeConfig.pulseMs,
+    });
+    renderVisualizerFrame();
+  }
+
+  [
+    ui.el.cfgTractionDeadzone,
+    ui.el.cfgCabinDeadzone,
+    ui.el.cfgHysteresis,
+    ui.el.cfgStabilityMs,
+    ui.el.cfgShakeThreshold,
+    ui.el.cfgShakeCooldown,
+    ui.el.cfgShakePulse,
+  ].forEach((input) => input?.addEventListener("change", syncThresholdsFromInputs));
+
+  ui.el.btnResetThresholds?.addEventListener("click", () => {
+    orientationConfig = { ...APP_CONFIG.orientationDefaults };
+    shakeConfig = { ...APP_CONFIG.shakeDefaults };
+    controllerConfig = { ...APP_CONFIG.controllerDefaults };
+
+    if (ui.el.cfgTractionDeadzone) ui.el.cfgTractionDeadzone.value = String(orientationConfig.tractionDeadzoneDeg);
+    if (ui.el.cfgCabinDeadzone) ui.el.cfgCabinDeadzone.value = String(orientationConfig.cabinDeadzoneDeg);
+    if (ui.el.cfgHysteresis) ui.el.cfgHysteresis.value = String(orientationConfig.hysteresisDeg);
+    if (ui.el.cfgStabilityMs) ui.el.cfgStabilityMs.value = String(controllerConfig.stabilityMs);
+    if (ui.el.cfgShakeThreshold) ui.el.cfgShakeThreshold.value = String(shakeConfig.thresholdMs2);
+    if (ui.el.cfgShakeCooldown) ui.el.cfgShakeCooldown.value = String(shakeConfig.cooldownMs);
+    if (ui.el.cfgShakePulse) ui.el.cfgShakePulse.value = String(shakeConfig.pulseMs);
+
+    controller.setConfig(controllerConfig);
+    renderVisualizerFrame();
+    ui.appendLog("info", "Umbrales restablecidos a valores iniciales.");
+  });
+
+  ui.el.btnClearConsole?.addEventListener("click", () => ui.clearLog());
+
+  updateSimulatorLabels();
+  renderVisualizerFrame();
+  verifyHealth();
+  setInterval(verifyHealth, APP_CONFIG.healthPollMs);
+  ui.appendLog("info", "Laboratorio sensorial iniciado en estado DESARMADO (modo LOCAL).");
+}
+
+if (typeof document !== "undefined") {
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", initApp);
+  } else {
+    initApp();
+  }
+}
