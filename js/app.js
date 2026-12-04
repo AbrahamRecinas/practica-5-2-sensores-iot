@@ -256,7 +256,8 @@ function initApp() {
   ui.renderTactileButtons(activeCatalog, "LOCAL", (cf) => controller.solicitarComandoTactil(cf));
 
   function processSample({
-    orientation,
+    orientation = null,
+    hasMotion = false,
     linearAccel = null,
     gravityReliable = false,
     accelSource = latestAccelSource,
@@ -285,7 +286,8 @@ function initApp() {
       orientationState = latestOrientationResult.state;
     }
 
-    if (linearAccel !== null || !gravityReliable) {
+    let currentShakeResult = null;
+    if (hasMotion) {
       latestLinearAccel = linearAccel || { x: 0, y: 0, z: 0 };
       latestAccelSource = accelSource;
       latestAccelSourceLabel = accelSourceLabel;
@@ -303,10 +305,11 @@ function initApp() {
         shakeState
       );
       shakeState = latestShakeResult.state;
+      currentShakeResult = latestShakeResult;
     }
 
     const cand = latestOrientationResult?.candidate;
-    const shakeCand = latestShakeResult?.detected ? latestShakeResult.candidate : null;
+    const shakeCand = currentShakeResult?.detected ? currentShakeResult.candidate : null;
     if (shakeCand) {
       ui.updateStages({
         gestureText: `SACUDIDA ${shakeCand.direction} (${shakeCand.physicalCode})`,
@@ -320,7 +323,7 @@ function initApp() {
 
     controller.actualizar({
       orientationResult: latestOrientationResult,
-      shakeResult: latestShakeResult,
+      shakeResult: currentShakeResult,
       sensorsValid: Boolean(latestOrientationSample && !stale),
       isCalibrated: Boolean(calibration),
       stale,
@@ -364,6 +367,7 @@ function initApp() {
         }
         processSample({
           orientation: sample.orientation,
+          hasMotion: false,
           screenAngle: sample.screenAngle,
           timestampMs: sample.timestampMs,
           stale: false,
@@ -371,6 +375,7 @@ function initApp() {
       } else if (sample.type === "motion") {
         processSample({
           orientation: null,
+          hasMotion: true,
           linearAccel: sample.linearAccel,
           gravityReliable: sample.gravityReliable,
           accelSource: sample.accelSource,
@@ -448,6 +453,7 @@ function initApp() {
       const sim = readSimulatorSample();
       processSample({
         orientation: { alpha: sim.alpha, beta: sim.beta, gamma: sim.gamma },
+        hasMotion: true,
         linearAccel: { x: 0, y: 0, z: 0 },
         gravityReliable: true,
         accelSource: "simulated",
@@ -498,6 +504,7 @@ function initApp() {
 
     processSample({
       orientation: { alpha: sim.alpha, beta: sim.beta, gamma: sim.gamma },
+      hasMotion: true,
       linearAccel: computeDeviceAccelForWorldZ(sim.beta, sim.gamma, peak),
       gravityReliable: true,
       accelSource: "simulated",
@@ -510,6 +517,7 @@ function initApp() {
       if (!simulatorEnabled) return;
       processSample({
         orientation: { alpha: sim.alpha, beta: sim.beta, gamma: sim.gamma },
+        hasMotion: true,
         linearAccel: computeDeviceAccelForWorldZ(sim.beta, sim.gamma, brake),
         gravityReliable: true,
         accelSource: "simulated",
@@ -527,14 +535,15 @@ function initApp() {
     const sim = readSimulatorSample();
     processSample({
       orientation: { alpha: sim.alpha, beta: sim.beta, gamma: sim.gamma },
-      linearAccel: computeDeviceAccelForWorldZ(sim.beta, sim.gamma, -6.5),
+      hasMotion: true,
+      linearAccel: computeDeviceAccelForWorldZ(sim.beta, sim.gamma, -2.0),
       gravityReliable: true,
       accelSource: "simulated",
       accelSourceLabel: "Simulada",
       screenAngle: sim.screenAngle,
       timestampMs: performance.now(),
     });
-    ui.appendLog("info", "Pulso aislado inyectado: sin fase opuesta en 100–300 ms no dispara comando.");
+    ui.appendLog("info", "Pulso bajo umbral (-2.0 m/s²) inyectado: no dispara comando.");
   }
 
   // ====================================================================

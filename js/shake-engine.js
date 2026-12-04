@@ -1,17 +1,16 @@
 /**
- * Motor puro de detección de sacudida vertical en 2 fases (impulso + frenado opuesto)
- * proyectado al eje vertical del mundo (Z mundo) usando la orientación actual del teléfono.
+ * Motor puro de detección de sacudida vertical por umbral único en eje Z del mundo.
+ * Con un solo movimiento brusco hacia arriba o hacia abajo (>= thresholdMs2),
+ * dispara inmediatamente 5 (Alzar pala) o 6 (Bajar pala) y entra en cooldown (800 ms)
+ * para que el frenado/retorno en sentido opuesto nunca dispare un segundo comando contrario.
  * Cero dependencias de DOM, navegador o red.
  */
 
 export const DEFAULT_SHAKE_CONFIG = Object.freeze({
   thresholdMs2: 3.0,
-  brakeThresholdRatio: 0.35,
-  minWindowMs: 60,
-  maxWindowMs: 450,
   cooldownMs: 800,
   pulseMs: 500,
-  minVerticalRatio: 0.5,
+  minVerticalRatio: 0.45,
 });
 
 const DEG_TO_RAD = Math.PI / 180;
@@ -80,11 +79,9 @@ export function projectAccelerationToWorldZ(linearAccel, orientation) {
 
 export function createInitialShakeState() {
   return {
-    phase: "IDLE", // "IDLE" | "IMPULSE" | "COOLDOWN"
-    direction: 0, // +1 arriba, -1 abajo
-    impulseStartMs: 0,
-    peakMs2: 0,
+    phase: "IDLE", // "IDLE" | "COOLDOWN"
     cooldownUntilMs: 0,
+    lastPeakMs2: 0,
   };
 }
 
@@ -105,9 +102,10 @@ function buildIdleResult(state, reason, telemetryPatch = {}) {
 }
 
 /**
- * Evalúa una muestra de aceleración lineal + orientación para detectar sacudida vertical
- * en dos fases (impulso inicial >= umbral y frenado en sentido opuesto en 100–300 ms).
- * Entra en bloqueo/cooldown (800 ms) tras confirmar para impedir doble disparo en el retorno.
+ * Evalúa una muestra de aceleración lineal + orientación.
+ * En cuanto |azWorld| >= thresholdMs2 con dominancia vertical, dispara inmediatamente
+ * 5 · Alzar pala (azWorld > 0) o 6 · Bajar pala (azWorld < 0) y bloquea durante cooldownMs
+ * para ignorar el frenado opuesto posterior.
  */
 export function evaluateShake(sample, config = {}, prevState = null) {
   const cfg = mergeConfig(config);
@@ -138,13 +136,10 @@ export function evaluateShake(sample, config = {}, prevState = null) {
 
   const nowMs = Number(sample.timestampMs);
   const { azWorld, aHorizontal, magnitude } = projection;
-  const threshold = Math.max(0.5, Number(cfg.thresholdMs2) || 5.0);
-  const brakeThreshold = threshold * Math.min(Math.max(Number(cfg.brakeThresholdRatio) || 0.55, 0.2), 1.0);
-  const minWindow = Math.max(20, Number(cfg.minWindowMs) || 100);
-  const maxWindow = Math.max(minWindow, Number(cfg.maxWindowMs) || 300);
+  const threshold = Math.max(0.5, Number(cfg.thresholdMs2) || 3.0);
   const cooldownMs = Math.max(100, Number(cfg.cooldownMs) || 800);
   const pulseMs = Math.max(100, Number(cfg.pulseMs) || 500);
-  const minVerticalRatio = Math.max(0, Number(cfg.minVerticalRatio) ?? 0.75);
+  const minVerticalRatio = Math.max(0, Number(cfg.minVerticalRatio) ?? 0.45);
 
   if (state.phase === "COOLDOWN") {
     if (nowMs < state.cooldownUntilMs) {
@@ -157,103 +152,36 @@ export function evaluateShake(sample, config = {}, prevState = null) {
       });
     }
     state.phase = "IDLE";
-    state.direction = 0;
-    state.impulseStartMs = 0;
-    state.peakMs2 = 0;
     state.cooldownUntilMs = 0;
   }
 
-  if (state.phase === "IMPULSE") {
-    const dt = nowMs - state.impulseStartMs;
-    if (dt < 0 || dt > maxWindow) {
-      state.phase = "IDLE";
-      state.direction = 0;
-      state.impulseStartMs = 0;
-      state.peakMs2 = 0;
-    } else if (Math.sign(azWorld) === state.direction) {
-      if (Math.abs(azWorld) > Math.abs(state.peakMs2)) {
-        state.peakMs2 = azWorld;
-      }
-      return buildIdleResult(state, "IMPULSE_TRACKING", {
-        enabled: true,
-        phase: "IMPULSE",
-        azWorld,
-        aHorizontal,
-        magnitude,
-      });
-    } else if (Math.sign(azWorld) === -state.direction && Math.abs(azWorld) >= brakeThreshold) {
-      if (dt >= minWindow && dt <= maxWindow) {
-        const direction = state.direction;
-        const peakMs2 = state.peakMs2;
-
-        state.phase = "COOLDOWN";
-        state.direction = 0;
-        state.impulseStartMs = 0;
-        state.peakMs2 = 0;
-        state.cooldownUntilMs = nowMs + cooldownMs;
-
-        const isUp = direction > 0;
-        return {
-          state,
-          detected: true,
-          candidate: {
-            physicalCode: isUp ? 5 : 6,
-            direction: isUp ? "UP" : "DOWN",
-            label: isUp ? "Alzar pala" : "Bajar pala",
-            pulseMs,
-            peakMs2,
-            brakeMs2: azWorld,
-            elapsedMs: dt,
-            source: "shake",
-          },
-          telemetry: {
-            enabled: true,
-            phase: "COOLDOWN",
-            azWorld,
-            aHorizontal,
-            magnitude,
-            reason: isUp ? "SHAKE_UP_CONFIRMED" : "SHAKE_DOWN_CONFIRMED",
-          },
-        };
-      }
-
-      // Frenado demasiado rápido (< minWindowMs): rechazar rebote/ruido sin disparar
-      state.phase = "IDLE";
-      state.direction = 0;
-      state.impulseStartMs = 0;
-      state.peakMs2 = 0;
-      return buildIdleResult(state, "WINDOW_TOO_SHORT", {
-        enabled: true,
-        phase: "IDLE",
-        azWorld,
-        aHorizontal,
-        magnitude,
-      });
-    } else {
-      return buildIdleResult(state, "IMPULSE_WAITING_BRAKE", {
-        enabled: true,
-        phase: "IMPULSE",
-        azWorld,
-        aHorizontal,
-        magnitude,
-      });
-    }
-  }
-
-  // Fase IDLE: buscar impulso vertical claro dominando sobre componentes horizontales
   const isVerticalDominant = Math.abs(azWorld) >= aHorizontal * minVerticalRatio;
   if (Math.abs(azWorld) >= threshold && isVerticalDominant) {
-    state.phase = "IMPULSE";
-    state.direction = Math.sign(azWorld);
-    state.impulseStartMs = nowMs;
-    state.peakMs2 = azWorld;
-    return buildIdleResult(state, "IMPULSE_STARTED", {
-      enabled: true,
-      phase: "IMPULSE",
-      azWorld,
-      aHorizontal,
-      magnitude,
-    });
+    const isUp = azWorld > 0;
+    state.phase = "COOLDOWN";
+    state.cooldownUntilMs = nowMs + cooldownMs;
+    state.lastPeakMs2 = azWorld;
+
+    return {
+      state,
+      detected: true,
+      candidate: {
+        physicalCode: isUp ? 5 : 6,
+        direction: isUp ? "UP" : "DOWN",
+        label: isUp ? "Alzar pala" : "Bajar pala",
+        pulseMs,
+        peakMs2: azWorld,
+        source: "shake",
+      },
+      telemetry: {
+        enabled: true,
+        phase: "COOLDOWN",
+        azWorld,
+        aHorizontal,
+        magnitude,
+        reason: isUp ? "SHAKE_UP_CONFIRMED" : "SHAKE_DOWN_CONFIRMED",
+      },
+    };
   }
 
   return buildIdleResult(state, "IDLE", {
